@@ -70,10 +70,11 @@ import codex_usage
 import gemini_usage
 from accounts import Account
 from codex_usage import CODEX_HOME
+# The engine names and the registry live in engines.py, which owns which CLI a
+# pass can run on and how each is run; they are re-exported here so the loop and
+# the page can keep importing them from usage.
+from engines import CLAUDE, CODEX, GEMINI, Registry
 
-CLAUDE = "claude"
-CODEX = "codex"
-GEMINI = "gemini"
 KEYCHAIN_SERVICE = "Claude Code-credentials"
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 # The two windows the page shows, in the order it shows them.
@@ -370,10 +371,13 @@ class Usage:
         self.fallback_at = fallback_at
         self.cache_seconds = cache_seconds
         self.retry_after = retry_after
-        # Each engine's windows, however it has to be asked for them.
-        self.reads = {CLAUDE: lambda: windows(read()), CODEX: read_codex, GEMINI: read_gemini}
         self.accounts = accounts
-        self.read_account = read_account
+        # Which CLI a pass can run on and how each is read, given the readers
+        # that ask each one for its windows. The runner builds its own registry
+        # with the commands it runs them by; this half only reads (see engines.py).
+        self.registry = Registry(accounts=accounts, claude_reader=lambda: windows(read()),
+                                 account_reader=lambda account: windows(read_account(account)),
+                                 read_codex=read_codex, read_gemini=read_gemini)
         self.lock = threading.Lock()
         # Each engine's last reading.
         self.cached = SharedTable(shared, "cached") if shared else {}
@@ -408,7 +412,7 @@ class Usage:
         back, so whatever polls can read again right then instead of at its
         next poll. None while no refusal is holding one off."""
         now = time.time()
-        engines = [CLAUDE, *(account.name for account in self.accounts()), CODEX, GEMINI]
+        engines = [*self.registry.logins(), *self.registry.standins()]
         return min((at for engine in engines if (at := self.quiet_until.get(engine, 0)) > now), default=None)
 
     def heard(self, engine: str, found: dict) -> None:
@@ -443,25 +447,23 @@ class Usage:
         return {**found, "windows": standing, "error": fresh["error"], "tried_at": fresh["tried_at"]}
 
     def read_windows(self, engine: str) -> dict:
-        """Ask that engine for its windows; a reading that fails is an answer too."""
+        """Ask that engine for its windows; a reading that fails is an answer too.
+        An alias account that is gone has no reader, which reads as a failure."""
         now = time.time()
+        reader = self.registry.reader(engine)
         try:
-            found = self.reads[engine]() if engine in self.reads else self.account_windows(engine)
+            if reader is None:
+                raise UsageError(f"there's no {engine} alias anymore")
+            found = reader()
         except UsageError as exc:
             if exc.retry_after:
                 self.quiet_until[engine] = now + exc.retry_after
             return {"ok": False, "error": str(exc), "checked_at": None, "tried_at": now, "windows": []}
         return {"ok": True, "error": None, "checked_at": now, "tried_at": now, "windows": found}
 
-    def account_windows(self, engine: str) -> list[dict]:
-        account = self.account(engine)
-        if account is None:
-            raise UsageError(f"there's no {engine} alias anymore")
-        return windows(self.read_account(account))
-
     def account(self, engine: str | None) -> Account | None:
         """The alias account an engine names; None for Claude's own login and Codex."""
-        return next((account for account in self.accounts() if account.name == engine), None)
+        return self.registry.account(engine or CLAUDE)
 
     def engines(self) -> list[str]:
         """Every CLI passes can open on, in the order they are tried: the Claude
@@ -470,9 +472,9 @@ class Usage:
         login's session running out is over within hours, so Codex and Gemini
         stand in until it is back rather than the next account; a login that is
         exhausted is out for days, so passes rotate on to the next one first."""
-        logins = [CLAUDE, *(account.name for account in self.accounts())]
+        logins = self.registry.logins()
         current = next((n for n, login in enumerate(logins) if not self.exhausted(login)), len(logins) - 1)
-        return [*logins[:current + 1], CODEX, GEMINI, *logins[current + 1:]]
+        return [*logins[:current + 1], *self.registry.standins(), *logins[current + 1:]]
 
     def exhausted(self, login: str) -> bool:
         """Whether a Claude login is out for longer than a session window could
