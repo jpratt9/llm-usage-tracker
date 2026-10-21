@@ -13,10 +13,17 @@ be inverted before it can be compared to a limit isn't the number to keep.
 """
 
 import json
+import os
 import subprocess
 from datetime import datetime
 
 AGY = "agy"
+# Marks agy as an SSH session, as DialStream does (agent_specs.AGY_ENV): it then
+# keeps its sign-in in ~/.gemini/antigravity-cli/antigravity-oauth-token, off the
+# Keychain, and with nobody signed in prints the sign-in link instead of opening
+# Google's page. Left on the Keychain, a read that ran past agy's 5 seconds on a
+# busy Mac opened that page for John again and again (2026-10-21).
+AGY_ENV = {"SSH_CONNECTION": "127.0.0.1 0 127.0.0.1 22"}
 # The model family passes run on. agy names the group in full ("Gemini Models").
 GEMINI_GROUP = "Gemini"
 # agy's window names, mapped onto the two the page already shows for Claude and
@@ -43,7 +50,7 @@ def read_usage(agy_bin: str = AGY, run=subprocess.run) -> dict:
                "--print-timeout", f"{TIMEOUT_SECONDS}s"]
     try:
         done = run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                   timeout=TIMEOUT_SECONDS + 15)
+                   env={**os.environ, **AGY_ENV}, timeout=TIMEOUT_SECONDS + 15)
     except (OSError, subprocess.SubprocessError) as exc:
         raise GeminiUsageError(f"agy wouldn't run: {exc}") from exc
     try:

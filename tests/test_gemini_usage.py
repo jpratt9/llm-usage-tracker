@@ -2,7 +2,7 @@ import json
 import subprocess
 
 import pytest
-from gemini_usage import GeminiUsageError, buckets, read_limits, resets_at, used
+from gemini_usage import GeminiUsageError, buckets, read_limits, read_usage, resets_at, used
 
 # What `agy -p /usage --output-format json` answers, cut to the fields read.
 ENVELOPE = {
@@ -28,6 +28,19 @@ def answered(stdout: str, returncode: int = 0, stderr: str = ""):
         run.command = command
         return subprocess.CompletedProcess(command, returncode, stdout, stderr)
     return run
+
+
+def test_agy_runs_as_an_ssh_session_so_it_never_opens_a_sign_in_page():
+    """Its sign-in stays in its own file, off the Keychain, and with nobody
+    signed in it prints the link rather than opening Google's page (2026-10-21)."""
+    seen = {}
+
+    def run(command, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(command, 0, json.dumps(ENVELOPE), "")
+
+    read_usage("agy", run)
+    assert seen["env"]["SSH_CONNECTION"] == "127.0.0.1 0 127.0.0.1 22"
 
 
 def test_the_gemini_groups_windows_are_read_as_how_much_is_gone():

@@ -2,6 +2,7 @@ from accounts import Account
 from claude_step import run_step as run_claude_step
 from codex_step import run_step as run_codex_step
 from engines import CLAUDE, CODEX, GEMINI, STANDINS, Registry
+import gemini_step
 from gemini_step import run_step as run_gemini_step
 
 
@@ -65,3 +66,25 @@ def test_the_chain_pieces_are_the_logins_live_and_the_standins_in_order():
 
 def test_no_engine_named_opens_on_claude():
     assert Registry().engine(None).name == CLAUDE
+
+
+def test_a_gemini_step_runs_agy_as_an_ssh_session(tmp_path, monkeypatch):
+    """So agy never opens Google's sign-in page (2026-10-21)."""
+    seen = {}
+
+    class Finished:
+        stdout = iter([])
+
+        def wait(self):
+            return 0
+
+        def poll(self):
+            return 0
+
+    def popen(command, **kwargs):
+        seen.update(kwargs)
+        return Finished()
+
+    monkeypatch.setattr(gemini_step.subprocess, "Popen", popen)
+    run_gemini_step("agy", tmp_path, "hi", None, False, lambda entry: None, lambda proc: None)
+    assert seen["env"]["SSH_CONNECTION"] == "127.0.0.1 0 127.0.0.1 22"
