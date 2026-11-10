@@ -17,6 +17,9 @@ off the Keychain and the endpoint /usage asks, Codex's off the rollout files it
 writes and Gemini's off agy's /usage. They are kept in usage.SHARED, which
 clear_backlog.py reads usage through too, so the menu and its page match and
 cost one reading between them. Nothing here needs clear_backlog.py running.
+Under Codex's windows is the day's Codex pictures, which Codex reports
+nowhere: the pipelines that draw them count each one (codex_images.py), and
+the row shows the count against its limit, starting again at local midnight.
 
     python3 menubar.py
 
@@ -39,6 +42,7 @@ from AppKit import (NSApplication, NSApplicationActivationPolicyAccessory, NSBez
 from Foundation import NSObject
 from PyObjCTools import AppHelper
 
+import codex_images
 from accounts import account_label, claude_aliases
 from usage import CLAUDE, CODEX, GEMINI, SHARED, Usage
 
@@ -198,11 +202,17 @@ def choices(report: dict, shown: str, target) -> NSMenuItem:
     return item
 
 
-def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None) -> NSMenu:
+def images_line(images: dict) -> str:
+    """"Images 44 of about 1600 today · resets 12:00 AM": the day's Codex pictures (codex_images.today's)."""
+    return f"Images {images['count']} of about {images['limit']} today · resets {clock(images['resets_at'])}"
+
+
+def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None, images: dict | None = None) -> NSMenu:
     """Makes the menu say what `report` does: a row per CLI with its pie,
     ticked for the one the next pass opens on, and under it a row per window,
-    then why, where its reading failed or has stopped refreshing. Last comes
-    the choice of what the icon shows, `shown` ticked."""
+    then why, where its reading failed or has stopped refreshing; under
+    Codex's, given `images`, the day's pictures, which the pipelines count
+    themselves. Last comes the choice of what the icon shows, `shown` ticked."""
     menu.removeAllItems()
     if report is None:
         menu.addItem_(row("Couldn't read the usage windows: menubar.log says why", enabled=False))
@@ -220,6 +230,8 @@ def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None) -> N
         menu.addItem_(name)
         for window in usage["windows"]:
             menu.addItem_(row(window_line(window), level=1))
+        if engine == CODEX and images is not None:
+            menu.addItem_(row(images_line(images), level=1))
         if usage["error"]:
             menu.addItem_(row(why(usage), level=1, enabled=False))
     menu.addItem_(NSMenuItem.separatorItem())
@@ -256,7 +268,7 @@ class UsageBar:
     def show(self, report: dict | None) -> None:
         self.report = report
         self.item.button().setImage_(pie(icon_share(report, self.shown), ICON_SIZE))
-        fill(self.menu, report, self.shown, self.picker)
+        fill(self.menu, report, self.shown, self.picker, codex_images.today())
 
     def choose(self, shown: str) -> None:
         """"Show in the menu bar" was set to `shown`: kept for the next start

@@ -285,3 +285,12 @@ def test_the_choice_is_kept_between_starts_and_is_the_default_until_one_is_made(
 
     settings.write_text("{not json")
     assert load_shown(settings) == AUTO
+
+
+def test_the_days_codex_pictures_are_a_row_under_codex():
+    images = {"count": 44, "limit": 1600, "used": 2.75, "resets_at": time.time() + HOUR}
+    menu = rows(fill(NSMenu.alloc().init(), answer(), images=images))
+    codex = menu.index(("Codex", False, False))
+    assert menu[codex + 2] == (f"  Images 44 of about 1600 today · resets {clock(images['resets_at'])}", False, False)
+    assert ("Codex images", False, False) not in menu
+    assert rows(fill(NSMenu.alloc().init(), answer())) == [row for row in menu if "Images" not in row[0]]
