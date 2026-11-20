@@ -18,12 +18,12 @@ import subprocess
 from datetime import datetime
 
 AGY = "agy"
-# Marks agy as an SSH session, as DialStream does (agent_specs.AGY_ENV): it then
-# keeps its sign-in in ~/.gemini/antigravity-cli/antigravity-oauth-token, off the
-# Keychain, and with nobody signed in prints the sign-in link instead of opening
-# Google's page. Left on the Keychain, a read that ran past agy's 5 seconds on a
-# busy Mac opened that page for John again and again (2026-10-21).
-AGY_ENV = {"SSH_CONNECTION": "127.0.0.1 0 127.0.0.1 22"}
+# Marks agy as an SSH session, as DialStream does (agent_specs.AGY_ENV): it keeps its sign-in in a file, off the
+# Keychain, and with nobody signed in prints the link rather than opening Google's page, which a Keychain read past
+# agy's 5 seconds on a busy Mac opened for John again and again. In content_machine's agy home (its
+# common/antigravity.AGY_HOME, which it signs in and keeps), as an agy run plainly deletes that file under its own
+# HOME whenever it saves a refreshed sign-in to the Keychain (2026-11-19).
+AGY_ENV = {"SSH_CONNECTION": "127.0.0.1 0 127.0.0.1 22", "HOME": os.path.expanduser("~/.content-machine/agy-home")}
 # The model family passes run on. agy names the group in full ("Gemini Models").
 GEMINI_GROUP = "Gemini"
 # agy's window names, mapped onto the two the page already shows for Claude and

@@ -41,6 +41,7 @@ def test_agy_runs_as_an_ssh_session_so_it_never_opens_a_sign_in_page():
 
     read_usage("agy", run)
     assert seen["env"]["SSH_CONNECTION"] == "127.0.0.1 0 127.0.0.1 22"
+    assert seen["env"]["HOME"].endswith("/.content-machine/agy-home")  # content_machine's, which no plain agy uses
 
 
 def test_the_gemini_groups_windows_are_read_as_how_much_is_gone():
