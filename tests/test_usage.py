@@ -58,7 +58,7 @@ def test_the_windows_are_read_once_a_cache_and_then_again():
         reads.append(1)
         return LIVE
 
-    usage = Usage(cache_seconds=60, read=read)
+    usage = Usage(cache_seconds=60, read=read, read_gemini=list)
     usage.report()
     usage.report()
     assert len(reads) == 1
@@ -89,7 +89,7 @@ CODEX_WINDOWS = [
 
 
 def test_the_report_carries_both_engines_and_the_fallback_the_page_shows():
-    report = Usage(fallback_at=90, read=lambda: LIVE, read_codex=lambda: CODEX_WINDOWS).report()
+    report = Usage(fallback_at=90, read=lambda: LIVE, read_codex=lambda: CODEX_WINDOWS, read_gemini=list).report()
 
     assert report["fallback_at"] == 90
     assert report["claude"]["ok"] is True and len(report["claude"]["windows"]) == 2
@@ -102,7 +102,7 @@ def test_each_engine_is_read_on_its_own_and_one_that_cant_be_read_says_why():
     def no_limits():
         raise UsageError("no limits recorded yet")
 
-    report = Usage(read=lambda: LIVE, read_codex=no_limits).report()
+    report = Usage(read=lambda: LIVE, read_codex=no_limits, read_gemini=list).report()
 
     assert report["claude"]["ok"] is True
     assert report["codex"]["ok"] is False and report["codex"]["error"] == "no limits recorded yet"
@@ -250,7 +250,7 @@ def test_a_reading_that_failed_is_not_asked_for_again_straight_away():
         tries.append(1)
         raise UsageError("usage endpoint said 429")
 
-    usage = Usage(cache_seconds=60, retry_after=300, read=rate_limited)
+    usage = Usage(cache_seconds=60, retry_after=300, read=rate_limited, read_gemini=list)
     usage.report()
     usage.cached[CLAUDE]["tried_at"] -= 61  # a normal cache would have asked again by now
     usage.report()
@@ -275,7 +275,7 @@ def test_windows_that_cant_be_refreshed_keep_standing_with_the_reason(monkeypatc
     real = time.time
     behind = real() - (windows(LIVE)[0]["resets_at"] - 3600)
     monkeypatch.setattr(time, "time", lambda: real() - behind)
-    usage = Usage(read=flaky)
+    usage = Usage(read=flaky, read_gemini=list)
     good = usage.report()["claude"]
     usage.cached[CLAUDE]["tried_at"] -= 61
 
@@ -293,7 +293,7 @@ def test_a_first_reading_that_fails_has_no_windows_to_stand_on():
     def refused():
         raise UsageError("Claude Code isn't signed in")
 
-    claude = Usage(read=refused).report()["claude"]
+    claude = Usage(read=refused, read_gemini=list).report()["claude"]
 
     assert claude["ok"] is False and claude["windows"] == [] and claude["checked_at"] is None
 
@@ -320,7 +320,7 @@ def test_a_run_on_codex_comes_back_to_claude_when_the_window_resets(monkeypatch)
 
     now = [reset - 600]
     monkeypatch.setattr(time, "time", lambda: now[0])
-    usage = Usage(fallback_at=95, read=flaky, read_codex=list)
+    usage = Usage(fallback_at=95, read=flaky, read_codex=list, read_gemini=list)
     assert usage.engine() == CODEX
 
     # The endpoint is down, so the spent reading is all there is — until the
@@ -387,7 +387,7 @@ def test_a_message_that_doesnt_say_when_gives_no_hour():
 def test_claude_saying_it_is_out_moves_passes_to_codex_until_the_hour_it_named(monkeypatch):
     now = [READ_AT]
     monkeypatch.setattr(time, "time", lambda: now[0])
-    usage = Usage(read=lambda: spent(10.0), read_codex=lambda: [])
+    usage = Usage(read=lambda: spent(10.0), read_codex=lambda: [], read_gemini=lambda: [])
     back = new_york(2026, 9, 16, 11, 40)
 
     usage.claude_out(back)
@@ -403,7 +403,7 @@ def test_claude_saying_it_is_out_moves_passes_to_codex_until_the_hour_it_named(m
 def test_claude_out_without_a_time_it_is_back_holds_off_for_a_while(monkeypatch):
     now = [READ_AT]
     monkeypatch.setattr(time, "time", lambda: now[0])
-    usage = Usage(read=lambda: spent(10.0), read_codex=lambda: [])
+    usage = Usage(read=lambda: spent(10.0), read_codex=lambda: [], read_gemini=lambda: [])
 
     usage.claude_out(None)
     assert usage.back_at() == READ_AT + OUT_OF_USAGE_SECONDS

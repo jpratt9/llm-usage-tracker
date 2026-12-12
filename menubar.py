@@ -20,6 +20,8 @@ cost one reading between them. Nothing here needs clear_backlog.py running.
 Under Codex's windows is the day's Codex pictures, which Codex reports
 nowhere: the pipelines that draw them count each one (codex_images.py), and
 the row shows the count against its limit, starting again at local midnight.
+Under Gemini's are agy's pictures of the last five hours, counted the same way
+(agy_images.py), each dropping off five hours after it was drawn.
 
     python3 menubar.py
 
@@ -42,11 +44,13 @@ from AppKit import (NSApplication, NSApplicationActivationPolicyAccessory, NSBez
 from Foundation import NSObject
 from PyObjCTools import AppHelper
 
+import agy_images
 import codex_images
-from accounts import account_label, claude_aliases
-from usage import CLAUDE, CODEX, GEMINI, SHARED, Usage
+import fish_usage
+from usage import CODEX, GEMINI, SHARED, Usage
 
 HERE = Path(__file__).resolve().parent
+APP_NAME = "AI Usage Tracker"
 # Which CLI the icon is the pie of, as "Show in the menu bar" last set it.
 SETTINGS = HERE / "settings.json"
 # The icon's default: whichever CLI the next pass opens on.
@@ -61,31 +65,53 @@ ROW_ICON_SIZE = 14
 
 def clock(at: float) -> str:
     """"11:40 AM": the wall-clock time of a Unix timestamp, or "Tue 2:00 AM"
-    once it is a day or more away, like a weekly window's reset."""
-    far = at - time.time() >= 24 * 60 * 60
-    return time.strftime("%a %-I:%M %p" if far else "%-I:%M %p", time.localtime(at))
+    once it is a day or more away, or "Dec 23" once it is a week or more away."""
+    delta = at - time.time()
+    if delta >= 7 * 24 * 60 * 60:
+        return time.strftime("%b %-d", time.localtime(at))
+    return time.strftime("%a %-I:%M %p" if delta >= 24 * 60 * 60 else "%-I:%M %p", time.localtime(at))
 
 
 def engine_name(engine: str) -> str:
-    """How a CLI is named in the menu, an alias account such as claude2 as "Claude 2"."""
-    return {CLAUDE: "Claude", CODEX: "Codex", GEMINI: "Gemini"}.get(engine) or account_label(engine)
+    """How a CLI is named in the menu."""
+    return {CODEX: "Codex", GEMINI: "Gemini"}.get(engine) or engine
 
 
 def engines(report: dict) -> list[tuple[str, dict]]:
-    """Every CLI with its usage, in the order the menu lists them: Claude's own
-    login, each alias account, Codex, then Gemini. One the answer doesn't carry
-    is left out."""
-    found = [(CLAUDE, report.get("claude")), *((account["name"], account) for account in report.get("accounts") or []),
-             (CODEX, report.get("codex")), (GEMINI, report.get("gemini"))]
+    """Every tracked CLI with its usage, in the order the menu lists them: Codex, then Gemini."""
+    found = [(CODEX, report.get("codex")), (GEMINI, report.get("gemini"))]
     return [(engine, usage) for engine, usage in found if usage]
 
 
+def active_engine(report: dict) -> str | None:
+    """Which tracked CLI (Codex or Gemini) is active in `report`, or None while every CLI is spent."""
+    tracked = dict(engines(report))
+    chosen = report.get("engine")
+    if chosen is None or chosen in tracked:
+        return chosen
+    for engine, usage in tracked.items():
+        if usage.get("ok") and usage.get("windows"):
+            return engine
+    return next(iter(tracked), None)
+
+
+def read_codex_gemini(usage: Usage) -> dict:
+    """Read only Codex and Gemini usage without querying Claude."""
+    codex = {**usage.codex(), "back_at": usage.back_at(CODEX)}
+    gemini = {**usage.gemini(), "back_at": usage.back_at(GEMINI)}
+    chain = (CODEX, GEMINI)
+    active = next((e for e in chain if usage.takes_passes(e)), None)
+    if active is None:
+        active = next((e for e in chain if usage.unreadable(e) and not usage.is_claude_out(e)), None)
+    return {"engine": active, "fallback_at": usage.fallback_at, "codex": codex, "gemini": gemini}
+
+
 def session(usage: dict) -> dict | None:
-    """The window a CLI's pie shows: its five-hour session window, or its only
-    window where it has none (Codex can read just a weekly one). None while
-    nothing has been read."""
+    """The window a CLI's pie shows: its weekly window (`seven_day` / label 'Weekly'), falling back to its first
+    window where it has no weekly one. None while nothing has been read."""
     windows = usage["windows"]
-    return next((window for window in windows if window["key"] == "five_hour"), windows[0] if windows else None)
+    return next((window for window in windows if window["key"] == "seven_day" or window.get("label") == "Weekly"),
+                windows[0] if windows else None)
 
 
 def share(usage: dict | None) -> float | None:
@@ -110,9 +136,10 @@ def icon_share(report: dict | None, shown: str = AUTO) -> float | None:
     usages = dict(engines(report))
     if shown_in(report, shown) != AUTO:
         return share(usages[shown])
-    if report["engine"] is None:
+    active = active_engine(report)
+    if active is None:
         return 1.0
-    return share(usages.get(report["engine"]))
+    return share(usages.get(active))
 
 
 def load_shown(path: Path = SETTINGS) -> str:
@@ -207,17 +234,52 @@ def images_line(images: dict) -> str:
     return f"Images {images['count']} of about {images['limit']} today · resets {clock(images['resets_at'])}"
 
 
-def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None, images: dict | None = None) -> NSMenu:
-    """Makes the menu say what `report` does: a row per CLI with its pie,
+def agy_images_line(images: dict) -> str:
+    """"Images 44 of about 666 in the last 5 hours · oldest drops off 3:12 PM": agy's pictures (agy_images.window's)."""
+    frees = f" · oldest drops off {clock(images['frees_at'])}" if images["frees_at"] is not None else ""
+    return f"Images {images['count']} of about {images['limit']} in the last 5 hours{frees}"
+
+
+def fish_share(account: dict) -> float | None:
+    """How much of a Fish Audio account's pie is filled, 0 to 1, or None when nothing was read."""
+    used = account.get("used")
+    return None if used is None else min(max(used, 0.0), 100.0) / 100.0
+
+
+def fish_lines(account: dict) -> list[str]:
+    """Readable quota lines for one Fish Audio account: API credit balance and monthly package credits."""
+    lines: list[str] = []
+    avail = account.get("available_credit")
+    top_up = account.get("cumulative_top_up")
+    if avail is not None:
+        if top_up and top_up > 0:
+            lines.append(f"API credit ${avail:.2f} of ${top_up:.2f} left")
+        else:
+            lines.append(f"API credit ${avail:.2f} left")
+    bal, total = account.get("package_balance"), account.get("package_total")
+    if bal is not None and total:
+        plan = (account.get("package_type") or "Plan").capitalize()
+        resets = f" · resets {clock(account['resets_at'])}" if account.get("resets_at") is not None else ""
+        lines.append(f"{plan} {bal:,} / {total:,} credits left{resets}")
+    return lines
+
+
+def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None, images: dict | None = None,
+         gemini_images: dict | None = None, fish: list[dict] | None = None) -> NSMenu:
+    """Makes the menu say what `report` does: the app/repo name at the top, a row per CLI with its pie,
     ticked for the one the next pass opens on, and under it a row per window,
     then why, where its reading failed or has stopped refreshing; under
-    Codex's, given `images`, the day's pictures, which the pipelines count
-    themselves. Last comes the choice of what the icon shows, `shown` ticked."""
+    Codex's, given `images`, the day's pictures, and under Gemini's, given
+    `gemini_images`, agy's of the last five hours, which the pipelines count
+    themselves; then any Fish Audio accounts (`fish`). Last comes the choice of what the icon shows, `shown` ticked."""
     menu.removeAllItems()
+    menu.addItem_(row(APP_NAME, enabled=False))
+    menu.addItem_(NSMenuItem.separatorItem())
     if report is None:
         menu.addItem_(row("Couldn't read the usage windows: menubar.log says why", enabled=False))
         return menu
-    if report["engine"] is None:
+    active = active_engine(report)
+    if active is None:
         menu.addItem_(row("Every CLI's usage is spent: the next pass waits", enabled=False))
         menu.addItem_(NSMenuItem.separatorItem())
     for n, (engine, usage) in enumerate(engines(report)):
@@ -225,15 +287,26 @@ def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None, imag
             menu.addItem_(NSMenuItem.separatorItem())
         name = row(engine_name(engine))
         name.setImage_(pie(share(usage), ROW_ICON_SIZE))
-        if engine == report["engine"]:
+        if engine == active:
             name.setState_(NSControlStateValueOn)
         menu.addItem_(name)
         for window in usage["windows"]:
             menu.addItem_(row(window_line(window), level=1))
         if engine == CODEX and images is not None:
             menu.addItem_(row(images_line(images), level=1))
+        if engine == GEMINI and gemini_images is not None:
+            menu.addItem_(row(agy_images_line(gemini_images), level=1))
         if usage["error"]:
             menu.addItem_(row(why(usage), level=1, enabled=False))
+    for account in fish or []:
+        menu.addItem_(NSMenuItem.separatorItem())
+        head = row(account["name"])
+        head.setImage_(pie(fish_share(account), ROW_ICON_SIZE))
+        menu.addItem_(head)
+        for line in fish_lines(account):
+            menu.addItem_(row(line, level=1))
+        if account.get("error"):
+            menu.addItem_(row(why(account), level=1, enabled=False))
     menu.addItem_(NSMenuItem.separatorItem())
     menu.addItem_(choices(report, shown, target))
     return menu
@@ -262,20 +335,23 @@ class UsageBar:
         self.settings = settings
         self.shown = load_shown(settings)
         self.report: dict | None = None
+        self.fish: list[dict] | None = None
         self.picker = Picker.alloc().init()
         self.picker.chosen = self.choose
 
-    def show(self, report: dict | None) -> None:
+    def show(self, report: dict | None, fish: list[dict] | None = None) -> None:
         self.report = report
+        if fish is not None:
+            self.fish = fish
         self.item.button().setImage_(pie(icon_share(report, self.shown), ICON_SIZE))
-        fill(self.menu, report, self.shown, self.picker, codex_images.today())
+        fill(self.menu, report, self.shown, self.picker, codex_images.today(), agy_images.window(), self.fish)
 
     def choose(self, shown: str) -> None:
         """"Show in the menu bar" was set to `shown`: kept for the next start
         and drawn now, not at the next reading."""
         self.shown = shown
         save_shown(shown, self.settings)
-        self.show(self.report)
+        self.show(self.report, self.fish)
 
 
 def pause(follow_up_at: float | None) -> float:
@@ -286,8 +362,9 @@ def pause(follow_up_at: float | None) -> float:
     return min(POLL_SECONDS, max(follow_up_at - time.time(), 0))
 
 
-def watch(read: Callable[[], dict], show: Callable[[dict | None], None],
-          follow_up: Callable[[], float | None] = lambda: None) -> None:
+def watch(read: Callable[[], dict], show: Callable[..., None],
+          follow_up: Callable[[], float | None] = lambda: None,
+          read_fish: Callable[[], list[dict]] | None = None) -> None:
     """Reads usage every POLL_SECONDS for as long as the app runs, or sooner
     where `follow_up` names the hour a refusal said to come back, and hands
     each report to `show`, one reading at a time so slow ones never pile up. A
@@ -299,7 +376,15 @@ def watch(read: Callable[[], dict], show: Callable[[dict | None], None],
         except Exception:
             traceback.print_exc()
             report = None
-        show(report)
+        if read_fish is not None:
+            try:
+                fish = read_fish()
+            except Exception:
+                traceback.print_exc()
+                fish = None
+            show(report, fish)
+        else:
+            show(report)
         time.sleep(pause(follow_up()))
 
 
@@ -307,10 +392,12 @@ def main() -> int:
     # No Dock icon and no app menu: only the status item.
     NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyAccessory)
     bar = UsageBar()
-    usage = Usage(accounts=claude_aliases, shared=SHARED)
+    usage = Usage(accounts=list, shared=SHARED)
+    fish = fish_usage.FishUsage()
     # The reading happens off the main thread, so a slow one never holds the
     # menu bar up, and each report is drawn back on it.
-    threading.Thread(target=watch, args=(usage.report, partial(AppHelper.callAfter, bar.show), usage.follow_up_at),
+    threading.Thread(target=watch, args=(partial(read_codex_gemini, usage), partial(AppHelper.callAfter, bar.show),
+                                         usage.follow_up_at, fish.read),
                      daemon=True).start()
     # Ctrl+C quits one started by hand. A crash ends the process for launchd to
     # start again, rather than asking in a panel whether to carry on.

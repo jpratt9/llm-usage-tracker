@@ -27,7 +27,6 @@ from pathlib import Path
 from typing import Callable
 
 from claude_step import SESSION_ENV, StepResult, TEXT_CHARS, TOOL_DETAIL_CHARS, clip, kill_group
-from gemini_usage import AGY_ENV
 
 AGY = "agy"
 # The same unattended footing as claude's --permission-mode auto and codex's
@@ -75,11 +74,8 @@ def run_step(
     `track` gets the agy process as soon as it starts, so it can be killed.
     `extra_env` is what the dispatch sets on top; Gemini takes none, but it is
     accepted so every CLI's step runner answers the same call (see engines.py).
-    agy runs as an SSH session (gemini_usage.AGY_ENV), so it never opens Google's
-    sign-in page.
     """
     env = {key: value for key, value in os.environ.items() if key not in SESSION_ENV}
-    env.update(AGY_ENV)
     env.update(extra_env or {})
     proc = subprocess.Popen(
         gemini_command(agy_bin, folder, prompt, session_id, resume),

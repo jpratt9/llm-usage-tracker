@@ -87,4 +87,4 @@ def test_a_gemini_step_runs_agy_as_an_ssh_session(tmp_path, monkeypatch):
 
     monkeypatch.setattr(gemini_step.subprocess, "Popen", popen)
     run_gemini_step("agy", tmp_path, "hi", None, False, lambda entry: None, lambda proc: None)
-    assert seen["env"]["SSH_CONNECTION"] == "127.0.0.1 0 127.0.0.1 22"
+    assert "SSH_CONNECTION" not in seen["env"]  # agy reads its Keychain sign-in, as a plain run does

@@ -31,6 +31,12 @@ It reads them itself, each CLI at most once a minute:
   or edits, and the menu shows the day's count against `LIMIT` (about 1,600 a day: none is published, a Plus
   account was stopped after 328 in a day, and the $100 Pro login gets five times Plus), starting again at local
   midnight. The count is kept in `~/Library/Caches/llm-usage-tracker/codex_images.json`.
+- **agy images** (`agy_images.py`): counted the same way, as agy's `/usage` shows no count of pictures.
+  content_machine_2.0's `common/ai_image.py` adds one for every picture agy generates or edits, and the menu shows,
+  under Gemini, how many were drawn in the last five hours against `LIMIT`, each dropping off five hours after it
+  was drawn. `LIMIT` is 666: none is published, a Google AI Pro login's picture costs about 3% of its 5-hour window
+  (about 33 a window), and the Ultra 20x login gets twenty times Pro's. The times are kept in
+  `~/Library/Caches/llm-usage-tracker/agy_images.json`.
 
 "The CLI the next pass opens on" is the first in that order not spent past 95% of its session or weekly
 window. A login whose weekly window is spent rotates on to the next login before Codex and Gemini.

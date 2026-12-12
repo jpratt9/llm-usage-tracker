@@ -6,9 +6,8 @@ from AppKit import (NSApplication, NSApplicationActivationPolicyAccessory, NSBit
                     NSDeviceRGBColorSpace, NSGraphicsContext, NSMenu)
 
 import menubar
-from accounts import Account
-from menubar import (AUTO, POLL_SECONDS, Picker, clock, fill, icon_share, load_shown, pause, pie, save_shown,
-                     watch)
+from menubar import (AUTO, POLL_SECONDS, Picker, clock, fill, icon_share, load_shown, pause, pie, read_codex_gemini,
+                     save_shown, watch)
 from usage import Usage
 
 HOUR = 60 * 60
@@ -27,11 +26,8 @@ def usage(*windows: tuple, ok: bool = True, error: str | None = None, checked_at
                         for key, label, used, resets_at in windows], **more}
 
 
-def answer(engine: str | None = "claude2") -> dict:
-    """A usage report while passes open on the claude2 alias, Claude,
-    Codex and Gemini having all run out: Claude's weekly window spent and its
-    reading gone stale, Codex with only a weekly window, and Gemini's reading
-    failed."""
+def answer(engine: str | None = "codex") -> dict:
+    """A usage report with Codex and Gemini (plus stale Claude keys ignored by the menu bar)."""
     now = time.time()
     return {
         "engine": engine, "fallback_at": 95.0, "claude_back_at": now + 30 * HOUR,
@@ -84,8 +80,18 @@ def waits(monkeypatch) -> list[float]:
     return waited
 
 
-def test_the_pie_is_the_session_window_of_the_cli_the_next_pass_opens_on():
-    assert icon_share(answer()) == pytest.approx(0.084)
+def test_the_pie_is_the_weekly_window_of_the_cli_the_next_pass_opens_on():
+    assert icon_share(answer()) == pytest.approx(0.6)
+    gemini_active = {
+        **answer(engine="gemini"),
+        "gemini": usage(("five_hour", "Session", 7.0, None), ("seven_day", "Weekly", 46.0, None), checked_at=time.time()),
+    }
+    assert icon_share(gemini_active) == pytest.approx(0.46)
+    codex_both = {
+        **answer(engine="codex"),
+        "codex": usage(("primary", "Session", 10.0, None), ("secondary", "Weekly", 72.0, None), checked_at=time.time()),
+    }
+    assert icon_share(codex_both) == pytest.approx(0.72)
 
 
 def test_a_cli_with_only_a_weekly_window_fills_the_pie_with_that_one():
@@ -103,19 +109,12 @@ def test_there_is_nothing_to_fill_the_pie_with_while_usage_cant_be_read_or_a_rea
 
 def test_the_menu_lists_every_cli_with_its_windows_as_the_share_used_ticking_the_one_passes_open_on():
     report = answer()
-    claude, claude2, codex = report["claude"], report["accounts"][0], report["codex"]
+    codex = report["codex"]
 
     assert rows(fill(NSMenu.alloc().init(), report)) == [
-        ("Claude", False, False),
-        ("  Session 0% used", False, False),
-        (f"  Weekly 100% used · resets {clock(claude['windows'][1]['resets_at'])}", False, False),
-        (f"  Last read {clock(claude['checked_at'])} and not refreshing: usage endpoint said 429", False, True),
+        ("AI Usage Tracker", False, True),
         ("", False, True),
-        ("Claude 2", True, False),
-        (f"  Session 8% used · resets {clock(claude2['windows'][0]['resets_at'])}", False, False),
-        (f"  Weekly 34% used · resets {clock(claude2['windows'][1]['resets_at'])}", False, False),
-        ("", False, True),
-        ("Codex", False, False),
+        ("Codex", True, False),
         (f"  Weekly 60% used · resets {clock(codex['windows'][0]['resets_at'])}", False, False),
         ("", False, True),
         ("Gemini", False, False),
@@ -128,24 +127,29 @@ def test_the_menu_lists_every_cli_with_its_windows_as_the_share_used_ticking_the
 def test_every_cli_in_the_menu_has_a_pie_of_its_own():
     menu = fill(NSMenu.alloc().init(), answer())
     names = [item for item in menu.itemArray()
-             if item.indentationLevel() == 0 and not item.isSeparatorItem() and not item.hasSubmenu()]
+             if item.indentationLevel() == 0 and item.isEnabled() and not item.isSeparatorItem() and not item.hasSubmenu()]
 
-    assert [item.title() for item in names] == ["Claude", "Claude 2", "Codex", "Gemini"]
+    assert [item.title() for item in names] == ["Codex", "Gemini"]
     assert all(item.image() is not None and item.image().isTemplate() for item in names)
 
 
 def test_the_menu_says_the_next_pass_waits_and_ticks_nothing_while_every_cli_is_spent():
     menu = rows(fill(NSMenu.alloc().init(), answer(engine=None)))
 
-    assert menu[:3] == [("Every CLI's usage is spent: the next pass waits", False, True), ("", False, True),
-                        ("Claude", False, False)]
+    assert menu[:5] == [("AI Usage Tracker", False, True), ("", False, True),
+                        ("Every CLI's usage is spent: the next pass waits", False, True), ("", False, True),
+                        ("Codex", False, False)]
     assert not any(ticked for _, ticked, _ in menu)
 
 
 def test_each_answer_replaces_the_menu_and_one_that_never_came_says_why():
     menu = fill(NSMenu.alloc().init(), answer())
 
-    assert rows(fill(menu, None)) == [("Couldn't read the usage windows: menubar.log says why", False, True)]
+    assert rows(fill(menu, None)) == [
+        ("AI Usage Tracker", False, True),
+        ("", False, True),
+        ("Couldn't read the usage windows: menubar.log says why", False, True),
+    ]
 
 
 def test_the_pie_fills_clockwise_from_twelve_oclock():
@@ -170,25 +174,23 @@ def test_the_pie_with_nothing_to_show_is_a_faint_ring_and_every_pie_takes_the_me
 
 
 def test_the_menu_shows_what_it_reads_itself_with_nothing_else_running():
-    usage = Usage(read=lambda: {"five_hour": {"utilization": 12.0, "resets_at": None},
-                                "seven_day": {"utilization": 30.0, "resets_at": None}},
-                  read_codex=list, read_gemini=list,
-                  accounts=lambda: [Account("claude2", ("claude",), {"CLAUDE_CONFIG_DIR": "/tmp/claude-2"})],
-                  read_account=lambda account: {"five_hour": {"utilization": 50.0, "resets_at": None}})
-    report = usage.report()
+    claude_called = []
+    usage = Usage(read=lambda: claude_called.append(1) or {},
+                  read_codex=lambda: [{"key": "five_hour", "label": "Session", "span": "", "used": 12.0, "resets_at": None}],
+                  read_gemini=lambda: [{"key": "five_hour", "label": "Session", "span": "", "used": 25.0, "resets_at": None}],
+                  accounts=list)
+    report = read_codex_gemini(usage)
 
+    assert not claude_called
     assert icon_share(report) == pytest.approx(0.12)
     assert rows(fill(NSMenu.alloc().init(), report)) == [
-        ("Claude", True, False),
+        ("AI Usage Tracker", False, True),
+        ("", False, True),
+        ("Codex", True, False),
         ("  Session 12% used", False, False),
-        ("  Weekly 30% used", False, False),
-        ("", False, True),
-        ("Claude 2", False, False),
-        ("  Session 50% used", False, False),
-        ("", False, True),
-        ("Codex", False, False),
         ("", False, True),
         ("Gemini", False, False),
+        ("  Session 25% used", False, False),
         ("", False, True),
         ("Show in the menu bar", False, False),
     ]
@@ -239,7 +241,6 @@ def test_watch_follows_a_refusal_up_the_moment_it_said_to(waits):
 
 def test_the_icon_can_show_any_one_cli_instead_of_the_one_the_next_pass_opens_on():
     assert icon_share(answer(), "codex") == pytest.approx(0.6)
-    assert icon_share(answer(), "claude") == 0
     # Its own session window, not a full pie, while every CLI is spent.
     assert icon_share(answer(engine=None), "codex") == pytest.approx(0.6)
     # A faint ring for one whose reading failed.
@@ -247,7 +248,7 @@ def test_the_icon_can_show_any_one_cli_instead_of_the_one_the_next_pass_opens_on
 
 
 def test_a_cli_gone_from_the_answer_shows_as_the_default():
-    assert icon_share(answer(), "claude9") == icon_share(answer(), AUTO) == pytest.approx(0.084)
+    assert icon_share(answer(), "claude") == icon_share(answer(), AUTO) == pytest.approx(0.6)
 
 
 def test_show_in_the_menu_bar_offers_the_default_and_every_cli_ticking_the_one_shown():
@@ -255,10 +256,9 @@ def test_show_in_the_menu_bar_offers_the_default_and_every_cli_ticking_the_one_s
         submenu = fill(NSMenu.alloc().init(), answer(), shown).itemArray()[-1].submenu()
         return [(item.title(), item.state() == NSControlStateValueOn) for item in submenu.itemArray()]
 
-    assert offered("codex") == [("The CLI the next pass opens on", False), ("Claude", False), ("Claude 2", False),
-                                ("Codex", True), ("Gemini", False)]
-    assert [ticked for _, ticked in offered(AUTO)] == [True, False, False, False, False]
-    assert [ticked for _, ticked in offered("claude9")] == [True, False, False, False, False]
+    assert offered("codex") == [("The CLI the next pass opens on", False), ("Codex", True), ("Gemini", False)]
+    assert [ticked for _, ticked in offered(AUTO)] == [True, False, False]
+    assert [ticked for _, ticked in offered("claude")] == [True, False, False]
 
 
 def test_choosing_one_hands_it_to_the_menu_bar():
@@ -270,7 +270,7 @@ def test_choosing_one_hands_it_to_the_menu_bar():
     picker.chosen = chosen.append
     submenu = fill(NSMenu.alloc().init(), answer(), AUTO, picker).itemArray()[-1].submenu()
 
-    submenu.performActionForItemAtIndex_(3)
+    submenu.performActionForItemAtIndex_(1)
     submenu.performActionForItemAtIndex_(0)
 
     assert chosen == ["codex", AUTO]
@@ -290,7 +290,25 @@ def test_the_choice_is_kept_between_starts_and_is_the_default_until_one_is_made(
 def test_the_days_codex_pictures_are_a_row_under_codex():
     images = {"count": 44, "limit": 1600, "used": 2.75, "resets_at": time.time() + HOUR}
     menu = rows(fill(NSMenu.alloc().init(), answer(), images=images))
-    codex = menu.index(("Codex", False, False))
+    codex = menu.index(("Codex", True, False))
     assert menu[codex + 2] == (f"  Images 44 of about 1600 today · resets {clock(images['resets_at'])}", False, False)
     assert ("Codex images", False, False) not in menu
     assert rows(fill(NSMenu.alloc().init(), answer())) == [row for row in menu if "Images" not in row[0]]
+
+
+def test_fish_audio_accounts_show_api_credit_and_monthly_package_quota():
+    resets = time.time() + 12 * 24 * HOUR
+    fish = [
+        {"name": "Fish Audio", "ok": True, "error": None, "checked_at": time.time(),
+         "available_credit": 66.04, "cumulative_top_up": 100.0, "package_type": "plus",
+         "package_balance": 250000, "package_total": 250000, "resets_at": resets, "used": 33.96},
+        {"name": "Fish Audio 2", "ok": False, "error": "Fish Audio API said 401", "checked_at": time.time(),
+         "available_credit": None, "cumulative_top_up": None, "package_type": None,
+         "package_balance": None, "package_total": None, "resets_at": None, "used": None},
+    ]
+    menu = rows(fill(NSMenu.alloc().init(), answer(), fish=fish))
+    i = menu.index(("Fish Audio", False, False))
+    assert menu[i + 1] == ("  API credit $66.04 of $100.00 left", False, False)
+    assert menu[i + 2] == (f"  Plus 250,000 / 250,000 credits left · resets {clock(resets)}", False, False)
+    j = menu.index(("Fish Audio 2", False, False))
+    assert menu[j + 1] == ("  Fish Audio API said 401", False, True)
