@@ -1,31 +1,40 @@
 """What Codex's limits are down to, and how full a Codex session's context is.
 
-Codex has no endpoint to ask the way Claude Code does (see usage.py). It writes
-every turn to a rollout file under $CODEX_HOME/sessions/<year>/<month>/<day>/,
-one JSON object a line, and the token_count events in there carry both the
-rate-limit windows and the session's context window — the numbers /status
-prints. So the reading is a tail of the newest rollouts rather than a request.
+Primary source for general Codex usage (Session / Weekly windows): the live
+`codex app-server` JSON-RPC method `account/rateLimits/read`, which fetches the
+signed-in ChatGPT account's current rate-limit windows directly (working even
+when Codex is driven exclusively via `codex exec` or from another machine).
 
-Two of those events come back empty:
-
-A turn that never ran, because it was refused or hit the limit, writes a
-token_count with no `info` and no windows. Only an interactive codex fills the
-windows in at all; `codex exec`, which is what this loop runs, writes the event
-but leaves them null. So an account only ever driven through exec has no limits
-to show, and says so rather than showing nothing or a zero.
-
-The context reading has no such gap: a turn that ran records what it was
-holding, whoever started it.
+Fallback source: rollout files under `$CODEX_HOME/sessions/<year>/<month>/<day>/`,
+one JSON object a line, where interactive `token_count` events also record rate-
+limit windows and every turn records its context window usage (`session_context`).
 """
 
 import json
+import os
 import re
+import selectors
+import shutil
+import subprocess
 import time
 from pathlib import Path
 
-# The Codex login read: ~/.codex-5 rather than the ~/.codex an interactive codex
-# would use, the account splitloop's Codex steps sign in as (its codex_step.py).
-CODEX_HOME = Path.home() / ".codex-5"
+DEDICATED_HOME = Path.home() / ".codex-images"
+DEFAULT_HOME = Path.home() / ".codex"
+
+
+def default_codex_home() -> Path:
+    """The paid Codex login on this Mac: ~/.codex-images when signed in there, else ~/.codex."""
+    env = os.environ.get("CODEX_HOME", "").strip()
+    if env:
+        return Path(env).expanduser()
+    if (DEDICATED_HOME / "auth.json").exists():
+        return DEDICATED_HOME
+    return DEFAULT_HOME
+
+
+# Kept as a module constant for callers importing CODEX_HOME directly.
+CODEX_HOME = default_codex_home()
 # Where codex files a turn: sessions/<year>/<month>/<day>/rollout-<when>-<thread>.jsonl
 ROLLOUTS = "sessions/*/*/*/rollout-*.jsonl"
 # The thread a rollout is of, which its file name ends with.
@@ -33,6 +42,7 @@ THREAD_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$", re.I)
 # How many of the newest rollouts to look back through for a usable reading.
 LOOK_BACK = 20
 MINUTES_A_DAY = 1440
+APP_SERVER_TIMEOUT = 15.0
 NO_TURNS = "no turns recorded yet"
 NO_LIMITS = "no limits recorded yet"
 UNREADABLE = "can't read the rollouts"
@@ -40,6 +50,14 @@ UNREADABLE = "can't read the rollouts"
 
 class CodexUsageError(Exception):
     """No usable reading. Carries the short line the page shows."""
+
+
+def _find_codex_bin() -> str | None:
+    found = shutil.which("codex")
+    if found:
+        return found
+    local = Path.home() / ".local" / "bin" / "codex"
+    return str(local) if local.exists() else None
 
 
 def rollouts(home: Path = CODEX_HOME) -> list[Path]:
@@ -93,22 +111,23 @@ def span_label(minutes: int) -> str:
 
 
 def resets_at(window: dict) -> float | None:
-    """When the window turns over, as a Unix timestamp. Codex gives one or the other."""
-    when = window.get("resets_at")
+    """When the window turns over, as a Unix timestamp. Handles both rollout and app-server keys."""
+    when = window.get("resets_at") if "resets_at" in window else window.get("resetsAt")
     if isinstance(when, (int, float)):
         return float(when)
-    ahead = window.get("resets_in_seconds")
+    ahead = window.get("resets_in_seconds") if "resets_in_seconds" in window else window.get("resetsInSeconds")
     return time.time() + ahead if isinstance(ahead, (int, float)) else None
 
 
 def limit_windows(limits: dict) -> list[dict]:
-    """Codex's windows in the shape the page shows, shortest first. Its primary
-    window is the session one and its secondary the long one, the same pair
-    Claude reports."""
+    """Codex's windows in the shape the page shows, shortest first. Handles both
+    rollout snake_case (`used_percent`, `window_minutes`) and live `codex app-server`
+    camelCase (`usedPercent`, `windowDurationMins`)."""
     found = []
     for key in ("primary", "secondary"):
-        window = limits.get(key)
-        used, minutes = (window or {}).get("used_percent"), (window or {}).get("window_minutes")
+        window = limits.get(key) or {}
+        used = window.get("used_percent") if "used_percent" in window else window.get("usedPercent")
+        minutes = window.get("window_minutes") if "window_minutes" in window else window.get("windowDurationMins")
         if not isinstance(used, (int, float)) or not isinstance(minutes, int) or minutes <= 0:
             continue
         found.append({
@@ -118,6 +137,7 @@ def limit_windows(limits: dict) -> list[dict]:
             "used": float(used),
             "resets_at": resets_at(window),
         })
+    found.sort(key=lambda w: (w["label"] != "Session", w["span"]))
     return found
 
 
@@ -129,17 +149,129 @@ def has_context(event: dict) -> bool:
     return bool((event.get("info") or {}).get("model_context_window"))
 
 
-def read_limits(home: Path = CODEX_HOME) -> list[dict]:
-    """Codex's rate-limit windows, from the newest turn that recorded any."""
-    event, _ = newest(rollouts(home), has_limits, NO_LIMITS)
-    return limit_windows(event["rate_limits"])
+def parse_app_server_response(stdout: str) -> list[dict]:
+    """Parse JSON-RPC lines from `codex app-server` for `id=2` (`account/rateLimits/read`)."""
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        if msg.get("id") != 2:
+            continue
+        if "error" in msg:
+            detail = (msg["error"] or {}).get("message") or "codex rate-limit query failed"
+            raise CodexUsageError(detail.splitlines()[0][:120])
+        result = msg.get("result") or {}
+        limits = result.get("rateLimits") or {}
+        windows = limit_windows(limits)
+        if not windows:
+            by_id = result.get("rateLimitsByLimitId") or {}
+            for candidate in by_id.values():
+                windows = limit_windows(candidate or {})
+                if windows:
+                    break
+        if not windows:
+            raise CodexUsageError(NO_LIMITS)
+        return windows
+    raise CodexUsageError(NO_LIMITS)
 
 
-def session_context(thread: str, home: Path = CODEX_HOME) -> dict | None:
+def read_live_limits(home: Path, codex_bin: str | None = None, timeout: float = APP_SERVER_TIMEOUT) -> list[dict]:
+    """Query Codex's live general rate limits via `codex app-server` (`account/rateLimits/read`).
+
+    Keeps stdin open until the `id=2` response arrives (closing stdin early causes
+    `codex app-server` to exit before the async HTTPS usage request returns).
+    """
+    binary = codex_bin or _find_codex_bin()
+    if not binary:
+        raise CodexUsageError("codex CLI not found")
+    env = {**os.environ, "CODEX_HOME": str(home)}
+    try:
+        proc = subprocess.Popen(
+            [binary, "app-server"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+        )
+    except OSError as exc:
+        raise CodexUsageError(f"couldn't start codex ({type(exc).__name__})") from exc
+
+    collected: list[str] = []
+    deadline = time.monotonic() + timeout
+    try:
+        assert proc.stdin is not None and proc.stdout is not None
+        for msg in (
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {"clientInfo": {"name": "llm-usage-tracker", "version": "1.0"}}},
+            {"jsonrpc": "2.0", "method": "initialized", "params": {}},
+            {"jsonrpc": "2.0", "id": 2, "method": "account/rateLimits/read", "params": {}},
+        ):
+            proc.stdin.write(json.dumps(msg) + "\n")
+        proc.stdin.flush()
+
+        sel = selectors.DefaultSelector()
+        sel.register(proc.stdout, selectors.EVENT_READ)
+        try:
+            while time.monotonic() < deadline:
+                remaining = max(0.05, deadline - time.monotonic())
+                if not sel.select(timeout=remaining):
+                    break
+                line = proc.stdout.readline()
+                if not line:
+                    break
+                collected.append(line)
+                try:
+                    if json.loads(line).get("id") == 2:
+                        break
+                except ValueError:
+                    continue
+        finally:
+            sel.close()
+    except OSError as exc:
+        raise CodexUsageError(f"couldn't query codex usage ({type(exc).__name__})") from exc
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2)
+
+    return parse_app_server_response("".join(collected))
+
+
+def read_limits(home: Path | None = None) -> list[dict]:
+    """Codex's general rate-limit windows: live via `codex app-server` when signed in,
+    falling back to rollout files otherwise."""
+    target = default_codex_home() if home is None else home
+    live_error: CodexUsageError | None = None
+    if (target / "auth.json").exists():
+        try:
+            return read_live_limits(target)
+        except CodexUsageError as exc:
+            live_error = exc
+    try:
+        event, _ = newest(rollouts(target), has_limits, NO_LIMITS)
+        return limit_windows(event["rate_limits"])
+    except CodexUsageError:
+        if live_error is not None:
+            raise live_error
+        raise
+
+
+def session_context(thread: str, home: Path | None = None) -> dict | None:
     """How full `thread`'s context window is, as its last turn left it, in the
     shape a context activity entry takes. None where the turn recorded nothing."""
+    target = default_codex_home() if home is None else home
     try:
-        files = [path for path in rollouts(home) if rollout_thread(path) == thread]
+        files = [path for path in rollouts(target) if rollout_thread(path) == thread]
         if not files:
             return None
         event, model = newest(files, has_context, NO_TURNS)

@@ -118,3 +118,47 @@ def test_a_turn_that_recorded_no_context_leaves_the_reading_alone(home):
     write_rollout(home, THREAD, [token_count(None, REFUSED)])
 
     assert session_context(THREAD, home) is None
+
+
+def test_limit_windows_accepts_live_app_server_camel_case():
+    windows = limit_windows({
+        "primary": {"usedPercent": 11, "windowDurationMins": 10080, "resetsAt": 1_797_885_466},
+        "secondary": {"usedPercent": 25, "windowDurationMins": 300, "resetsAt": 1_797_400_000},
+    })
+    assert [(w["label"], w["span"], w["used"]) for w in windows] == [
+        ("Session", "5h", 25.0),
+        ("Weekly", "7d", 11.0),
+    ]
+
+
+def test_parse_app_server_response_reads_rate_limits_and_errors():
+    from codex_usage import parse_app_server_response
+
+    out = "\n".join([
+        json.dumps({"id": 1, "result": {"codexHome": "/tmp"}}),
+        json.dumps({"id": 2, "result": {"rateLimits": {
+            "primary": {"usedPercent": 11, "windowDurationMins": 10080, "resetsAt": 1_797_885_466},
+            "secondary": None,
+        }}}),
+    ])
+    [weekly] = parse_app_server_response(out)
+    assert weekly["label"] == "Weekly" and weekly["used"] == 11.0
+
+    err_out = json.dumps({"id": 2, "error": {"code": -32600, "message": "auth required"}})
+    with pytest.raises(CodexUsageError, match="auth required"):
+        parse_app_server_response(err_out)
+
+
+def test_read_limits_uses_live_app_server_when_signed_in_and_falls_back_to_rollout(home, monkeypatch):
+    import codex_usage
+
+    home.mkdir(parents=True)
+    (home / "auth.json").write_text("{}")
+    live = [{"key": "primary", "label": "Weekly", "span": "7d", "used": 11.0, "resets_at": 1_797_885_466.0}]
+    monkeypatch.setattr(codex_usage, "read_live_limits", lambda h: live)
+    assert read_limits(home) == live
+
+    # If live fails but a rollout exists, falls back to rollout
+    write_rollout(home, THREAD, [token_count(INFO, LIMITS)])
+    monkeypatch.setattr(codex_usage, "read_live_limits", lambda h: (_ for _ in ()).throw(CodexUsageError("offline")))
+    assert [w["used"] for w in read_limits(home)] == [61.0, 12.0]

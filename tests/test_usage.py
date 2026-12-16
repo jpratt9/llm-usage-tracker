@@ -95,7 +95,7 @@ def test_the_report_carries_both_engines_and_the_fallback_the_page_shows():
     assert report["claude"]["ok"] is True and len(report["claude"]["windows"]) == 2
     assert report["codex"]["ok"] is True and report["codex"]["windows"] == CODEX_WINDOWS
     # Which login a pass that falls back would run as.
-    assert report["codex"]["home"] == "~/.codex-5"
+    assert report["codex"]["home"] == f"~/{usage.CODEX_HOME.name}"
 
 
 def test_each_engine_is_read_on_its_own_and_one_that_cant_be_read_says_why():
