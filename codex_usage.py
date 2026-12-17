@@ -21,6 +21,7 @@ from pathlib import Path
 
 DEDICATED_HOME = Path.home() / ".codex-images"
 DEFAULT_HOME = Path.home() / ".codex"
+_EXTRA_CODEX_RE = re.compile(r"^\.codex-images-(\d+)$")
 
 
 def default_codex_home() -> Path:
@@ -31,6 +32,25 @@ def default_codex_home() -> Path:
     if (DEDICATED_HOME / "auth.json").exists():
         return DEDICATED_HOME
     return DEFAULT_HOME
+
+
+def extra_codex_homes(home_dir: Path | None = None) -> list[tuple[str, str, Path]]:
+    """Additional paid Codex accounts (~/.codex-images-2, -3, ...) that contain auth.json."""
+    root = home_dir or Path.home()
+    found: list[tuple[int, Path]] = []
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return []
+    for entry in entries:
+        match = _EXTRA_CODEX_RE.match(entry.name)
+        if not match or not entry.is_dir():
+            continue
+        if not (entry / "auth.json").is_file():
+            continue
+        found.append((int(match.group(1)), entry))
+    found.sort(key=lambda item: item[0])
+    return [(f"codex-{n}", f"Codex {n}", path) for n, path in found]
 
 
 # Kept as a module constant for callers importing CODEX_HOME directly.

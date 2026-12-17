@@ -124,6 +124,41 @@ def test_the_menu_lists_every_cli_with_its_windows_as_the_share_used_ticking_the
     ]
 
 
+def test_secondary_codex_and_gemini_accounts_appear_in_menu_and_picker(tmp_path):
+    import codex_usage
+    import gemini_usage
+
+    c2 = tmp_path / ".codex-images-2"
+    c2.mkdir()
+    (c2 / "auth.json").write_text("{}", encoding="utf-8")
+    g2 = tmp_path / ".content-machine" / "agy-home-2"
+    tok = g2 / ".gemini" / "antigravity-cli" / "antigravity-oauth-token-unified"
+    tok.parent.mkdir(parents=True)
+    tok.write_text("{}", encoding="utf-8")
+
+    assert codex_usage.extra_codex_homes(tmp_path) == [("codex-2", "Codex 2", c2)]
+    assert gemini_usage.extra_gemini_homes(tmp_path) == [("gemini-2", "Gemini 2", g2)]
+
+    extra = menubar.ExtraAccounts(
+        codex_homes=lambda: [("codex-2", "Codex 2", c2)],
+        gemini_homes=lambda: [("gemini-2", "Gemini 2", g2)],
+        read_codex=lambda _h: [{"key": "primary", "label": "Weekly", "span": "7d", "used": 17.0, "resets_at": None}],
+        read_gemini=lambda _h: [
+            {"key": "five_hour", "label": "Session", "span": "5h", "used": 0.0, "resets_at": None},
+            {"key": "seven_day", "label": "Weekly", "span": "7d", "used": 0.0, "resets_at": None},
+        ],
+    )
+    codex_extra, gemini_extra = extra.read()
+    report = {**answer(), "codex_extra": codex_extra, "gemini_extra": gemini_extra}
+    menu = fill(NSMenu.alloc().init(), report, shown="gemini-2")
+    titles = [title for title, _, _ in rows(menu)]
+    assert "Codex" in titles and "Codex 2" in titles
+    assert "Gemini" in titles and "Gemini 2" in titles
+    assert titles.index("Codex") < titles.index("Codex 2") < titles.index("Gemini") < titles.index("Gemini 2")
+    assert icon_share(report, shown="codex-2") == pytest.approx(0.17)
+    assert icon_share(report, shown="gemini-2") == pytest.approx(0.0)
+
+
 def test_every_cli_in_the_menu_has_a_pie_of_its_own():
     menu = fill(NSMenu.alloc().init(), answer())
     names = [item for item in menu.itemArray()

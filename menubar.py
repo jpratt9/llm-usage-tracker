@@ -46,7 +46,9 @@ from PyObjCTools import AppHelper
 
 import agy_images
 import codex_images
+import codex_usage
 import fish_usage
+import gemini_usage
 from usage import CODEX, GEMINI, SHARED, Usage
 
 HERE = Path(__file__).resolve().parent
@@ -74,17 +76,30 @@ def clock(at: float) -> str:
 
 def engine_name(engine: str) -> str:
     """How a CLI is named in the menu."""
-    return {CODEX: "Codex", GEMINI: "Gemini"}.get(engine) or engine
+    if engine == CODEX:
+        return "Codex"
+    if engine == GEMINI:
+        return "Gemini"
+    if engine.startswith("codex-"):
+        return f"Codex {engine.removeprefix('codex-')}"
+    if engine.startswith("gemini-"):
+        return f"Gemini {engine.removeprefix('gemini-')}"
+    return engine
 
 
 def engines(report: dict) -> list[tuple[str, dict]]:
-    """Every tracked CLI with its usage, in the order the menu lists them: Codex, then Gemini."""
-    found = [(CODEX, report.get("codex")), (GEMINI, report.get("gemini"))]
+    """Every tracked CLI with its usage, in menu order: Codex (+ Codex 2..), then Gemini (+ Gemini 2..)."""
+    found: list[tuple[str, dict | None]] = [(CODEX, report.get("codex"))]
+    for item in report.get("codex_extra") or []:
+        found.append((item["key"], item))
+    found.append((GEMINI, report.get("gemini")))
+    for item in report.get("gemini_extra") or []:
+        found.append((item["key"], item))
     return [(engine, usage) for engine, usage in found if usage]
 
 
 def active_engine(report: dict) -> str | None:
-    """Which tracked CLI (Codex or Gemini) is active in `report`, or None while every CLI is spent."""
+    """Which tracked CLI is active in `report`, or None while every CLI is spent."""
     tracked = dict(engines(report))
     chosen = report.get("engine")
     if chosen is None or chosen in tracked:
@@ -95,15 +110,88 @@ def active_engine(report: dict) -> str | None:
     return next(iter(tracked), None)
 
 
-def read_codex_gemini(usage: Usage) -> dict:
-    """Read only Codex and Gemini usage without querying Claude."""
+class ExtraAccounts:
+    """Cached reader for secondary Codex (~/.codex-images-2+) and Gemini (~/.content-machine/agy-home-2+) accounts."""
+
+    def __init__(
+        self,
+        *,
+        codex_homes: Callable[[], list[tuple[str, str, Path]]] = codex_usage.extra_codex_homes,
+        gemini_homes: Callable[[], list[tuple[str, str, Path]]] = gemini_usage.extra_gemini_homes,
+        read_codex: Callable[[Path], list[dict]] = codex_usage.read_limits,
+        read_gemini: Callable[[Path], list[dict]] = lambda home: gemini_usage.read_limits(home=home),
+        ttl_seconds: float = 60.0,
+    ) -> None:
+        self._codex_homes = codex_homes
+        self._gemini_homes = gemini_homes
+        self._read_codex = read_codex
+        self._read_gemini = read_gemini
+        self._ttl = ttl_seconds
+        self._cache: dict[str, dict] = {}
+
+    def _read_one(self, key: str, name: str, home: Path, reader: Callable[[Path], list[dict]]) -> dict:
+        now = time.time()
+        prev = self._cache.get(key)
+        if prev is not None and prev.get("tried_at") is not None and (now - prev["tried_at"]) < self._ttl:
+            return prev
+        try:
+            windows = reader(home)
+            entry = {
+                "key": key,
+                "name": name,
+                "ok": True,
+                "error": None,
+                "checked_at": now,
+                "tried_at": now,
+                "windows": windows,
+                "back_at": None,
+            }
+        except Exception as exc:  # noqa: BLE001
+            err = str(exc) or type(exc).__name__
+            if prev is not None and prev.get("ok"):
+                entry = {**prev, "error": err, "tried_at": now}
+            else:
+                entry = {
+                    "key": key,
+                    "name": name,
+                    "ok": False,
+                    "error": err,
+                    "checked_at": None,
+                    "tried_at": now,
+                    "windows": [],
+                    "back_at": None,
+                }
+        self._cache[key] = entry
+        return entry
+
+    def read(self) -> tuple[list[dict], list[dict]]:
+        codex_list = [
+            self._read_one(key, name, home, self._read_codex)
+            for key, name, home in self._codex_homes()
+        ]
+        gemini_list = [
+            self._read_one(key, name, home, self._read_gemini)
+            for key, name, home in self._gemini_homes()
+        ]
+        return codex_list, gemini_list
+
+
+def read_codex_gemini(usage: Usage, extra: ExtraAccounts | None = None) -> dict:
+    """Read Codex and Gemini usage (including any extra accounts) without querying Claude."""
     codex = {**usage.codex(), "back_at": usage.back_at(CODEX)}
     gemini = {**usage.gemini(), "back_at": usage.back_at(GEMINI)}
     chain = (CODEX, GEMINI)
     active = next((e for e in chain if usage.takes_passes(e)), None)
     if active is None:
         active = next((e for e in chain if usage.unreadable(e) and not usage.is_claude_out(e)), None)
-    return {"engine": active, "fallback_at": usage.fallback_at, "codex": codex, "gemini": gemini}
+    report: dict = {"engine": active, "fallback_at": usage.fallback_at, "codex": codex, "gemini": gemini}
+    if extra is not None:
+        codex_extra, gemini_extra = extra.read()
+        if codex_extra:
+            report["codex_extra"] = codex_extra
+        if gemini_extra:
+            report["gemini_extra"] = gemini_extra
+    return report
 
 
 def session(usage: dict) -> dict | None:
@@ -393,10 +481,11 @@ def main() -> int:
     NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyAccessory)
     bar = UsageBar()
     usage = Usage(accounts=list, shared=SHARED)
+    extra = ExtraAccounts()
     fish = fish_usage.FishUsage()
     # The reading happens off the main thread, so a slow one never holds the
     # menu bar up, and each report is drawn back on it.
-    threading.Thread(target=watch, args=(partial(read_codex_gemini, usage), partial(AppHelper.callAfter, bar.show),
+    threading.Thread(target=watch, args=(partial(read_codex_gemini, usage, extra), partial(AppHelper.callAfter, bar.show),
                                          usage.follow_up_at, fish.read),
                      daemon=True).start()
     # Ctrl+C quits one started by hand. A crash ends the process for launchd to
