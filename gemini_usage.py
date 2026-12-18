@@ -178,6 +178,52 @@ def limit_windows(found: list[dict]) -> list[dict]:
     return windows
 
 
+def read_credits(agy_bin: str = AGY, run=subprocess.run) -> int | None:
+    """Read live Google One AI Credits remaining via `agy -p /credits --output-format json` (0 tokens)."""
+    command = [agy_bin, "-p", "/credits", "--output-format", "json", "--print-timeout", f"{TIMEOUT_SECONDS}s"]
+    try:
+        done = run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    try:
+        envelope = _parse_json_envelope(done.stdout, done.stderr, done.returncode, context="agy /credits")
+        val = ((envelope.get("command") or {}).get("data") or {}).get("remaining_credits")
+        return int(val) if isinstance(val, (int, float)) else None
+    except (GeminiUsageError, ValueError, TypeError):
+        return None
+
+
+def read_remote_credits(
+    ssh_host: str,
+    agy_bin: str = PRATT_SOLUTIONS_AGY_BIN,
+    run=subprocess.run,
+) -> int | None:
+    """Read live Google One AI Credits remaining on a remote box over SSH (0 tokens)."""
+    command = [
+        "ssh",
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=8",
+        ssh_host,
+        agy_bin,
+        "-p",
+        "/credits",
+        "--output-format",
+        "json",
+        "--print-timeout",
+        f"{TIMEOUT_SECONDS}s",
+    ]
+    try:
+        done = run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    try:
+        envelope = _parse_json_envelope(done.stdout, done.stderr, done.returncode, context=f"{ssh_host} agy /credits")
+        val = ((envelope.get("command") or {}).get("data") or {}).get("remaining_credits")
+        return int(val) if isinstance(val, (int, float)) else None
+    except (GeminiUsageError, ValueError, TypeError):
+        return None
+
+
 def read_limits(agy_bin: str = AGY, run=subprocess.run) -> list[dict]:
     """Local primary Gemini's windows."""
     windows = limit_windows(buckets(read_usage(agy_bin, run)))

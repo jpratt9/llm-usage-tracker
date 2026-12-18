@@ -147,16 +147,20 @@ def test_secondary_codex_and_remote_gemini_slots_show_email_and_boxes(tmp_path):
         gemini_slots=gemini_usage.extra_gemini_slots,
         read_codex=lambda _h: [{"key": "primary", "label": "Weekly", "span": "7d", "used": 17.0, "resets_at": None}],
         read_remote_gemini=_read_remote,
+        read_primary_credits=lambda: 500,
+        read_remote_credits=lambda _s: 250,
     )
     codex_extra, gemini_extra = extra.read()
     # Slot 2 (pratt-solutions) is polled; Slot 3 (appeal pending) is NEVER polled!
     assert polled_slots == ["gemini-2"]
-    report = {**answer(), "codex_extra": codex_extra, "gemini_extra": gemini_extra}
+    report = {**answer(), "gemini": {**answer()["gemini"], "ai_credits": extra.primary_credits()}, "codex_extra": codex_extra, "gemini_extra": gemini_extra}
     menu = fill(NSMenu.alloc().init(), report, shown="gemini-2")
     titles = [title for title, _, _ in rows(menu)]
     assert "Codex" in titles and "Codex 2" in titles
     assert "Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)" in titles
+    assert "  AI Credits 500 left" in titles
     assert "Gemini 2 · johnpratt439@gmail.com (Pratt Solutions)" in titles
+    assert "  AI Credits 250 left" in titles
     assert "Gemini 3 · xxth3xb1llyxx@gmail.com (Appeal Pending)" in titles
     assert "  Appeal pending — not polled" in titles
     assert (

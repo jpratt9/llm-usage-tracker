@@ -128,14 +128,36 @@ class ExtraAccounts:
         read_remote_gemini: Callable[[gemini_usage.GeminiSlot], list[dict]] = (
             lambda slot: gemini_usage.read_remote_limits(slot.ssh_host, slot.remote_agy_bin)
         ),
+        read_primary_credits: Callable[[], int | None] = gemini_usage.read_credits,
+        read_remote_credits: Callable[[gemini_usage.GeminiSlot], int | None] = (
+            lambda slot: gemini_usage.read_remote_credits(slot.ssh_host, slot.remote_agy_bin)
+        ),
         ttl_seconds: float = 300.0,
     ) -> None:
         self._codex_homes = codex_homes
         self._gemini_slots = gemini_slots
         self._read_codex = read_codex
         self._read_remote_gemini = read_remote_gemini
+        self._read_primary_credits = read_primary_credits
+        self._read_remote_credits = read_remote_credits
         self._ttl = ttl_seconds
         self._cache: dict[str, dict] = {}
+        self._credits_cache: dict[str, tuple[float, int | None]] = {}
+
+    def _cached_credits(self, key: str, reader: Callable[[], int | None]) -> int | None:
+        now = time.time()
+        cached = self._credits_cache.get(key)
+        if cached is not None and (now - cached[0]) < self._ttl:
+            return cached[1]
+        try:
+            val = reader()
+        except Exception:  # noqa: BLE001
+            val = cached[1] if cached is not None else None
+        self._credits_cache[key] = (now, val)
+        return val
+
+    def primary_credits(self) -> int | None:
+        return self._cached_credits("gemini", self._read_primary_credits)
 
     def _read_one(
         self,
@@ -197,7 +219,12 @@ class ExtraAccounts:
                 "windows": [],
                 "back_at": None,
             }
-        return self._read_one(slot.key, slot.title, slot, self._read_remote_gemini, meta=meta)
+        entry = self._read_one(slot.key, slot.title, slot, self._read_remote_gemini, meta=meta)
+        if entry.get("ok"):
+            credits = self._cached_credits(slot.key, lambda: self._read_remote_credits(slot))
+            if credits is not None:
+                entry = {**entry, "ai_credits": credits}
+        return entry
 
     def read(self) -> tuple[list[dict], list[dict]]:
         codex_list = [
@@ -225,6 +252,9 @@ def read_codex_gemini(usage: Usage, extra: ExtraAccounts | None = None) -> dict:
         active = next((e for e in chain if usage.unreadable(e) and not usage.is_claude_out(e)), None)
     report: dict = {"engine": active, "fallback_at": usage.fallback_at, "codex": codex, "gemini": gemini}
     if extra is not None:
+        p_credits = extra.primary_credits()
+        if p_credits is not None:
+            gemini["ai_credits"] = p_credits
         codex_extra, gemini_extra = extra.read()
         if codex_extra:
             report["codex_extra"] = codex_extra
@@ -451,6 +481,8 @@ def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None, imag
         menu.addItem_(name)
         for window in usage["windows"]:
             menu.addItem_(row(window_line(window), level=1))
+        if usage.get("ai_credits") is not None:
+            menu.addItem_(row(f"AI Credits {int(usage['ai_credits']):,} left", level=1))
         if engine == CODEX and images is not None:
             menu.addItem_(row(images_line(images), level=1))
         if engine == GEMINI and gemini_images is not None:

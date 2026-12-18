@@ -8,7 +8,9 @@ from gemini_usage import (
     PRATT_SOLUTIONS_AGY_BIN,
     PRATT_SOLUTIONS_SSH_HOST,
     buckets,
+    read_credits,
     read_limits,
+    read_remote_credits,
     read_remote_limits,
     read_usage,
     resets_at,
@@ -125,3 +127,18 @@ def test_agy_that_will_not_answer_says_why():
 
     with pytest.raises(GeminiUsageError, match="wouldn't run"):
         read_limits("agy", missing)
+
+
+def test_read_credits_and_remote_credits_parse_remaining_credits():
+    payload = json.dumps({"status": "SUCCESS", "command": {"name": "credits", "data": {"remaining_credits": 500}}})
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, payload, "")
+
+    assert read_credits("agy", fake_run) == 500
+    assert seen[0][:4] == ["agy", "-p", "/credits", "--output-format"]
+    assert read_remote_credits(PRATT_SOLUTIONS_SSH_HOST, PRATT_SOLUTIONS_AGY_BIN, fake_run) == 500
+    assert seen[1][:6] == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", PRATT_SOLUTIONS_SSH_HOST]
+    assert read_credits("agy", answered("not signed in", returncode=1)) is None
