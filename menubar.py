@@ -74,8 +74,13 @@ def clock(at: float) -> str:
     return time.strftime("%a %-I:%M %p" if delta >= 24 * 60 * 60 else "%-I:%M %p", time.localtime(at))
 
 
-def engine_name(engine: str) -> str:
-    """How a CLI is named in the menu."""
+def engine_name(engine: str, usage: dict | None = None) -> str:
+    """How a CLI is named in the menu (including email + box for Gemini slots)."""
+    if usage and usage.get("name"):
+        return str(usage["name"])
+    slot = gemini_usage.SLOTS_BY_KEY.get(engine)
+    if slot is not None:
+        return slot.title
     if engine == CODEX:
         return "Codex"
     if engine == GEMINI:
@@ -111,34 +116,46 @@ def active_engine(report: dict) -> str | None:
 
 
 class ExtraAccounts:
-    """Cached reader for secondary Codex (~/.codex-images-2+) and Gemini (~/.content-machine/agy-home-2+) accounts."""
+    """Cached reader for secondary Codex (~/.codex-images-2+) and remote-box Gemini slots (e.g. pratt-solutions)."""
 
     def __init__(
         self,
         *,
         codex_homes: Callable[[], list[tuple[str, str, Path]]] = codex_usage.extra_codex_homes,
-        gemini_homes: Callable[[], list[tuple[str, str, Path]]] = gemini_usage.extra_gemini_homes,
+        gemini_slots: Callable[[], list[gemini_usage.GeminiSlot]] = gemini_usage.extra_gemini_slots,
         read_codex: Callable[[Path], list[dict]] = codex_usage.read_limits,
-        read_gemini: Callable[[Path], list[dict]] = lambda home: gemini_usage.read_limits(home=home),
-        ttl_seconds: float = 60.0,
+        read_remote_gemini: Callable[[gemini_usage.GeminiSlot], list[dict]] = (
+            lambda slot: gemini_usage.read_remote_limits(slot.ssh_host, slot.remote_agy_bin)
+        ),
+        ttl_seconds: float = 300.0,
     ) -> None:
         self._codex_homes = codex_homes
-        self._gemini_homes = gemini_homes
+        self._gemini_slots = gemini_slots
         self._read_codex = read_codex
-        self._read_gemini = read_gemini
+        self._read_remote_gemini = read_remote_gemini
         self._ttl = ttl_seconds
         self._cache: dict[str, dict] = {}
 
-    def _read_one(self, key: str, name: str, home: Path, reader: Callable[[Path], list[dict]]) -> dict:
+    def _read_one(
+        self,
+        key: str,
+        name: str,
+        target,
+        reader: Callable,
+        *,
+        meta: dict | None = None,
+    ) -> dict:
         now = time.time()
         prev = self._cache.get(key)
         if prev is not None and prev.get("tried_at") is not None and (now - prev["tried_at"]) < self._ttl:
             return prev
+        extra_meta = meta or {}
         try:
-            windows = reader(home)
+            windows = reader(target)
             entry = {
                 "key": key,
                 "name": name,
+                **extra_meta,
                 "ok": True,
                 "error": None,
                 "checked_at": now,
@@ -149,11 +166,12 @@ class ExtraAccounts:
         except Exception as exc:  # noqa: BLE001
             err = str(exc) or type(exc).__name__
             if prev is not None and prev.get("ok"):
-                entry = {**prev, "error": err, "tried_at": now}
+                entry = {**prev, **extra_meta, "name": name, "error": err, "tried_at": now}
             else:
                 entry = {
                     "key": key,
                     "name": name,
+                    **extra_meta,
                     "ok": False,
                     "error": err,
                     "checked_at": None,
@@ -164,22 +182,42 @@ class ExtraAccounts:
         self._cache[key] = entry
         return entry
 
+    def _read_gemini_slot(self, slot: gemini_usage.GeminiSlot) -> dict:
+        meta = {"email": slot.email, "boxes": slot.boxes}
+        if slot.paused_reason or not slot.ssh_host:
+            return {
+                "key": slot.key,
+                "name": slot.title,
+                **meta,
+                "ok": False,
+                "error": slot.paused_reason or "Not assigned to a box",
+                "checked_at": None,
+                "tried_at": None,
+                "windows": [],
+                "back_at": None,
+            }
+        return self._read_one(slot.key, slot.title, slot, self._read_remote_gemini, meta=meta)
+
     def read(self) -> tuple[list[dict], list[dict]]:
         codex_list = [
             self._read_one(key, name, home, self._read_codex)
             for key, name, home in self._codex_homes()
         ]
-        gemini_list = [
-            self._read_one(key, name, home, self._read_gemini)
-            for key, name, home in self._gemini_homes()
-        ]
+        gemini_list = [self._read_gemini_slot(slot) for slot in self._gemini_slots()]
         return codex_list, gemini_list
 
 
 def read_codex_gemini(usage: Usage, extra: ExtraAccounts | None = None) -> dict:
-    """Read Codex and Gemini usage (including any extra accounts) without querying Claude."""
+    """Read Codex and Gemini usage (including remote-box Gemini slots) without querying Claude."""
     codex = {**usage.codex(), "back_at": usage.back_at(CODEX)}
-    gemini = {**usage.gemini(), "back_at": usage.back_at(GEMINI)}
+    primary_slot = gemini_usage.PRIMARY_GEMINI_SLOT
+    gemini = {
+        **usage.gemini(),
+        "name": primary_slot.title,
+        "email": primary_slot.email,
+        "boxes": primary_slot.boxes,
+        "back_at": usage.back_at(GEMINI),
+    }
     chain = (CODEX, GEMINI)
     active = next((e for e in chain if usage.takes_passes(e)), None)
     if active is None:
@@ -305,7 +343,7 @@ def choices(report: dict, shown: str, target) -> NSMenuItem:
     submenu.setAutoenablesItems_(False)
     shown = shown_in(report, shown)
     for key, title in [(AUTO, "The CLI the next pass opens on"),
-                       *((engine, engine_name(engine)) for engine, _ in engines(report))]:
+                       *((engine, engine_name(engine, usage)) for engine, usage in engines(report))]:
         item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, "choose:", "")
         item.setTarget_(target)
         item.setRepresentedObject_(key)
@@ -373,7 +411,7 @@ def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None, imag
     for n, (engine, usage) in enumerate(engines(report)):
         if n:
             menu.addItem_(NSMenuItem.separatorItem())
-        name = row(engine_name(engine))
+        name = row(engine_name(engine, usage))
         name.setImage_(pie(share(usage), ROW_ICON_SIZE))
         if engine == active:
             name.setState_(NSControlStateValueOn)
@@ -480,7 +518,7 @@ def main() -> int:
     # No Dock icon and no app menu: only the status item.
     NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyAccessory)
     bar = UsageBar()
-    usage = Usage(accounts=list, shared=SHARED)
+    usage = Usage(accounts=list, shared=SHARED, cache_seconds=300)
     extra = ExtraAccounts()
     fish = fish_usage.FishUsage()
     # The reading happens off the main thread, so a slow one never holds the

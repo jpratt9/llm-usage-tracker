@@ -2,7 +2,18 @@ import json
 import subprocess
 
 import pytest
-from gemini_usage import GeminiUsageError, buckets, read_limits, read_usage, resets_at, used
+from gemini_usage import (
+    DEFAULT_GEMINI_SLOTS,
+    GeminiUsageError,
+    PRATT_SOLUTIONS_AGY_BIN,
+    PRATT_SOLUTIONS_SSH_HOST,
+    buckets,
+    read_limits,
+    read_remote_limits,
+    read_usage,
+    resets_at,
+    used,
+)
 
 # What `agy -p /usage --output-format json` answers, cut to the fields read.
 ENVELOPE = {
@@ -30,18 +41,41 @@ def answered(stdout: str, returncode: int = 0, stderr: str = ""):
     return run
 
 
-def test_agy_runs_as_an_ssh_session_so_it_never_opens_a_sign_in_page():
-    """Its sign-in stays in its own file, off the Keychain, and with nobody
-    signed in it prints the link rather than opening Google's page (2026-10-21)."""
+def test_agy_runs_natively_without_ssh_connection_or_fake_home():
+    """Mac primary Gemini runs native `agy usage --json` without SSH_CONNECTION or fake HOME spoofing."""
     seen = {}
 
     def run(command, **kwargs):
+        seen["command"] = command
         seen.update(kwargs)
         return subprocess.CompletedProcess(command, 0, json.dumps(ENVELOPE), "")
 
     read_usage("agy", run)
-    assert seen["env"]["SSH_CONNECTION"] == "127.0.0.1 0 127.0.0.1 22"
-    assert seen["env"]["HOME"].endswith("/.content-machine/agy-home")  # content_machine's, which no plain agy uses
+    assert seen["command"] == ["agy", "usage", "--json"]
+    assert "env" not in seen
+
+
+def test_remote_gemini_reads_pratt_solutions_over_ssh_without_spoofing():
+    seen = {}
+
+    def run(command, **kwargs):
+        seen["command"] = command
+        return subprocess.CompletedProcess(command, 0, json.dumps(ENVELOPE), "")
+
+    windows = read_remote_limits(PRATT_SOLUTIONS_SSH_HOST, PRATT_SOLUTIONS_AGY_BIN, run=run)
+    assert seen["command"][:5] == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8"]
+    assert seen["command"][5:] == [PRATT_SOLUTIONS_SSH_HOST, PRATT_SOLUTIONS_AGY_BIN, "usage", "--json"]
+    assert [w["used"] for w in windows] == [2.0, 41.0]
+    assert [s.email for s in DEFAULT_GEMINI_SLOTS] == [
+        "billpratt99@gmail.com",
+        "johnpratt439@gmail.com",
+        "xxth3xb1llyxx@gmail.com",
+    ]
+    assert [s.boxes for s in DEFAULT_GEMINI_SLOTS] == [
+        "Mac, ThinkPad",
+        "Pratt Solutions",
+        "Appeal Pending",
+    ]
 
 
 def test_the_gemini_groups_windows_are_read_as_how_much_is_gone():
@@ -53,8 +87,8 @@ def test_the_gemini_groups_windows_are_read_as_how_much_is_gone():
         {"key": "seven_day", "label": "Weekly", "span": "7d", "used": 41.0,
          "resets_at": resets_at("2026-09-23T02:23:39Z")},
     ]
-    # /usage runs no model turn, so nothing of the account's quota goes on reading it.
-    assert run.command[:4] == ["agy", "-p", "/usage", "--output-format"]
+    # `agy usage --json` runs no model turn, so nothing of the account's quota goes on reading it.
+    assert run.command == ["agy", "usage", "--json"]
 
 
 def test_only_the_gemini_group_counts():
@@ -78,7 +112,9 @@ def test_a_reset_agy_did_not_give_leaves_the_window_without_one():
 
 def test_agy_that_will_not_answer_says_why():
     with pytest.raises(GeminiUsageError, match="without its limits"):
-        read_limits("agy", answered("agy: not signed in\n", returncode=1))
+        read_limits("agy", answered("agy: oops\n", returncode=1))
+    with pytest.raises(GeminiUsageError, match="not signed in"):
+        read_limits("agy", answered("Error: Please sign in to view account usage.\n", returncode=1))
     with pytest.raises(GeminiUsageError, match="without its limit groups"):
         read_limits("agy", answered(json.dumps({"status": "SUCCESS"})))
     with pytest.raises(GeminiUsageError, match="no Gemini limits"):

@@ -117,44 +117,55 @@ def test_the_menu_lists_every_cli_with_its_windows_as_the_share_used_ticking_the
         ("Codex", True, False),
         (f"  Weekly 60% used · resets {clock(codex['windows'][0]['resets_at'])}", False, False),
         ("", False, True),
-        ("Gemini", False, False),
+        ("Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)", False, False),
         ("  agy isn't signed in", False, True),
         ("", False, True),
         ("Show in the menu bar", False, False),
     ]
 
 
-def test_secondary_codex_and_gemini_accounts_appear_in_menu_and_picker(tmp_path):
+def test_secondary_codex_and_remote_gemini_slots_show_email_and_boxes(tmp_path):
     import codex_usage
     import gemini_usage
 
     c2 = tmp_path / ".codex-images-2"
     c2.mkdir()
     (c2 / "auth.json").write_text("{}", encoding="utf-8")
-    g2 = tmp_path / ".content-machine" / "agy-home-2"
-    tok = g2 / ".gemini" / "antigravity-cli" / "antigravity-oauth-token-unified"
-    tok.parent.mkdir(parents=True)
-    tok.write_text("{}", encoding="utf-8")
-
     assert codex_usage.extra_codex_homes(tmp_path) == [("codex-2", "Codex 2", c2)]
-    assert gemini_usage.extra_gemini_homes(tmp_path) == [("gemini-2", "Gemini 2", g2)]
+
+    polled_slots: list[str] = []
+
+    def _read_remote(slot):
+        polled_slots.append(slot.key)
+        return [
+            {"key": "five_hour", "label": "Session", "span": "5h", "used": 0.0, "resets_at": None},
+            {"key": "seven_day", "label": "Weekly", "span": "7d", "used": 0.0, "resets_at": None},
+        ]
 
     extra = menubar.ExtraAccounts(
         codex_homes=lambda: [("codex-2", "Codex 2", c2)],
-        gemini_homes=lambda: [("gemini-2", "Gemini 2", g2)],
+        gemini_slots=gemini_usage.extra_gemini_slots,
         read_codex=lambda _h: [{"key": "primary", "label": "Weekly", "span": "7d", "used": 17.0, "resets_at": None}],
-        read_gemini=lambda _h: [
-            {"key": "five_hour", "label": "Session", "span": "5h", "used": 0.0, "resets_at": None},
-            {"key": "seven_day", "label": "Weekly", "span": "7d", "used": 0.0, "resets_at": None},
-        ],
+        read_remote_gemini=_read_remote,
     )
     codex_extra, gemini_extra = extra.read()
+    # Slot 2 (pratt-solutions) is polled; Slot 3 (appeal pending) is NEVER polled!
+    assert polled_slots == ["gemini-2"]
     report = {**answer(), "codex_extra": codex_extra, "gemini_extra": gemini_extra}
     menu = fill(NSMenu.alloc().init(), report, shown="gemini-2")
     titles = [title for title, _, _ in rows(menu)]
     assert "Codex" in titles and "Codex 2" in titles
-    assert "Gemini" in titles and "Gemini 2" in titles
-    assert titles.index("Codex") < titles.index("Codex 2") < titles.index("Gemini") < titles.index("Gemini 2")
+    assert "Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)" in titles
+    assert "Gemini 2 · johnpratt439@gmail.com (Pratt Solutions)" in titles
+    assert "Gemini 3 · xxth3xb1llyxx@gmail.com (Appeal Pending)" in titles
+    assert "  Appeal pending — not polled" in titles
+    assert (
+        titles.index("Codex")
+        < titles.index("Codex 2")
+        < titles.index("Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)")
+        < titles.index("Gemini 2 · johnpratt439@gmail.com (Pratt Solutions)")
+        < titles.index("Gemini 3 · xxth3xb1llyxx@gmail.com (Appeal Pending)")
+    )
     assert icon_share(report, shown="codex-2") == pytest.approx(0.17)
     assert icon_share(report, shown="gemini-2") == pytest.approx(0.0)
 
@@ -164,7 +175,7 @@ def test_every_cli_in_the_menu_has_a_pie_of_its_own():
     names = [item for item in menu.itemArray()
              if item.indentationLevel() == 0 and item.isEnabled() and not item.isSeparatorItem() and not item.hasSubmenu()]
 
-    assert [item.title() for item in names] == ["Codex", "Gemini"]
+    assert [item.title() for item in names] == ["Codex", "Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)"]
     assert all(item.image() is not None and item.image().isTemplate() for item in names)
 
 
@@ -224,7 +235,7 @@ def test_the_menu_shows_what_it_reads_itself_with_nothing_else_running():
         ("Codex", True, False),
         ("  Session 12% used", False, False),
         ("", False, True),
-        ("Gemini", False, False),
+        ("Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)", False, False),
         ("  Session 25% used", False, False),
         ("", False, True),
         ("Show in the menu bar", False, False),
@@ -291,7 +302,11 @@ def test_show_in_the_menu_bar_offers_the_default_and_every_cli_ticking_the_one_s
         submenu = fill(NSMenu.alloc().init(), answer(), shown).itemArray()[-1].submenu()
         return [(item.title(), item.state() == NSControlStateValueOn) for item in submenu.itemArray()]
 
-    assert offered("codex") == [("The CLI the next pass opens on", False), ("Codex", True), ("Gemini", False)]
+    assert offered("codex") == [
+        ("The CLI the next pass opens on", False),
+        ("Codex", True),
+        ("Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)", False),
+    ]
     assert [ticked for _, ticked in offered(AUTO)] == [True, False, False]
     assert [ticked for _, ticked in offered("claude")] == [True, False, False]
 
