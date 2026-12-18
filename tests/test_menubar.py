@@ -161,14 +161,14 @@ def test_secondary_codex_and_remote_gemini_slots_show_email_and_boxes(tmp_path):
     assert "  AI Credits 500 left" in titles
     assert "Gemini 2 · johnpratt439@gmail.com (Pratt Solutions)" in titles
     assert "  AI Credits 250 left" in titles
-    assert "Gemini 3 · xxth3xb1llyxx@gmail.com (Appeal Pending)" in titles
+    assert "Gemini 3 · xxth3xb1llyxx@gmail.com (Laptop-KLGSPQ8B · Appeal Pending)" in titles
     assert "  Appeal pending — not polled" in titles
     assert (
         titles.index("Codex")
         < titles.index("Codex 2")
         < titles.index("Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)")
         < titles.index("Gemini 2 · johnpratt439@gmail.com (Pratt Solutions)")
-        < titles.index("Gemini 3 · xxth3xb1llyxx@gmail.com (Appeal Pending)")
+        < titles.index("Gemini 3 · xxth3xb1llyxx@gmail.com (Laptop-KLGSPQ8B · Appeal Pending)")
     )
     assert icon_share(report, shown="codex-2") == pytest.approx(0.17)
     assert icon_share(report, shown="gemini-2") == pytest.approx(0.0)

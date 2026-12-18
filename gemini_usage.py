@@ -20,6 +20,8 @@ from datetime import datetime
 AGY = "agy"
 PRATT_SOLUTIONS_SSH_HOST = "pratt-solutions"
 PRATT_SOLUTIONS_AGY_BIN = r"C:\Users\johnp\AppData\Local\agy\bin\agy.exe"
+LAPTOP_SSH_HOST = "laptop-klgspq8b"
+LAPTOP_AGY_BIN = r"C:\Users\billp\AppData\Local\agy\bin\agy.exe"
 
 # The model family passes run on. agy names the group in full ("Gemini Models").
 GEMINI_GROUP = "Gemini"
@@ -66,7 +68,9 @@ DEFAULT_GEMINI_SLOTS: tuple[GeminiSlot, ...] = (
         key="gemini-3",
         slot=3,
         email="xxth3xb1llyxx@gmail.com",
-        boxes="Appeal Pending",
+        boxes="Laptop-KLGSPQ8B · Appeal Pending",
+        ssh_host=LAPTOP_SSH_HOST,
+        remote_agy_bin=LAPTOP_AGY_BIN,
         paused_reason="Appeal pending — not polled",
     ),
 )

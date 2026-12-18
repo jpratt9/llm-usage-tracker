@@ -76,7 +76,7 @@ def test_remote_gemini_reads_pratt_solutions_over_ssh_without_spoofing():
     assert [s.boxes for s in DEFAULT_GEMINI_SLOTS] == [
         "Mac, ThinkPad",
         "Pratt Solutions",
-        "Appeal Pending",
+        "Laptop-KLGSPQ8B · Appeal Pending",
     ]
 
 

@@ -86,9 +86,9 @@ def test_flow_usage_aggregates_across_hosts_and_renders_in_menubar(tmp_path: Pat
 
     fu = flow_usage.FlowUsage(read_source=fake_reader, config_path=tmp_path / "missing.json")
     accounts = fu.read()
-    assert len(accounts) == 2
+    assert len(accounts) == 3
 
-    f1, f2 = accounts
+    f1, f2, f3 = accounts
     assert f1["name"] == "Flow 1 · billpratt99@gmail.com (ThinkPad, Mac)"
     assert f1["credits_used"] == 5250
     assert f1["videos"] == 210
@@ -99,6 +99,10 @@ def test_flow_usage_aggregates_across_hosts_and_renders_in_menubar(tmp_path: Pat
     assert f2["credits_used"] == 0
     assert f2["used"] == pytest.approx(0.0)
 
+    assert f3["name"] == "Flow 3 · xxth3xb1llyxx@gmail.com (Laptop-KLGSPQ8B)"
+    assert f3["credits_used"] == 0
+    assert f3["used"] == pytest.approx(0.0)
+
     menu = menubar.fill(NSMenu.alloc().init(), None, flow=accounts)
     assert menu.numberOfItems() >= 2
 
@@ -108,4 +112,4 @@ def test_flow_usage_aggregates_across_hosts_and_renders_in_menubar(tmp_path: Pat
     assert any("Ultra 5,250 / 25,000 credits used (21%)" in line for line in rendered)
     assert any("210 videos this month · Omni 1.2 Flash 4,250, Veo 3.1 Lite 1,000" in line for line in rendered)
     assert "Flow 2 · johnpratt439@gmail.com (Pratt Solutions)" in rendered
-    assert any("Ultra 0 / 25,000 credits used (0%)" in line for line in rendered)
+    assert "Flow 3 · xxth3xb1llyxx@gmail.com (Laptop-KLGSPQ8B)" in rendered

@@ -18,6 +18,7 @@ from typing import Callable
 LOCAL_GHOSTFLOW_BIN = "/Users/john/.local/bin/ghostflow"
 THINKPAD_GHOSTFLOW_BIN = r"C:\Users\billp\.local\bin\ghostflow.exe"
 PRATT_GHOSTFLOW_BIN = r"C:\Users\johnp\.local\bin\ghostflow.exe"
+LAPTOP_GHOSTFLOW_BIN = r"C:\Users\billp\.local\bin\ghostflow.exe"
 TIMEOUT_SECONDS = 25
 TTL_SECONDS = 300.0
 REASON_CHARS = 240
@@ -89,6 +90,17 @@ DEFAULT_FLOW_SLOTS: tuple[FlowSlot, ...] = (
         reset_day=1,
         sources=(
             FlowSource(ssh_host="pratt-solutions", ghostflow_bin=PRATT_GHOSTFLOW_BIN, profile="pratt_solutions"),
+        ),
+    ),
+    FlowSlot(
+        key="flow-3",
+        slot=3,
+        email="xxth3xb1llyxx@gmail.com",
+        boxes="Laptop-KLGSPQ8B",
+        tier="ultra",
+        reset_day=1,
+        sources=(
+            FlowSource(ssh_host="laptop-klgspq8b", ghostflow_bin=LAPTOP_GHOSTFLOW_BIN, profile="xxth3xb1llyxx"),
         ),
     ),
 )
