@@ -48,6 +48,7 @@ import agy_images
 import codex_images
 import codex_usage
 import fish_usage
+import flow_usage
 import gemini_usage
 from usage import CODEX, GEMINI, SHARED, Usage
 
@@ -390,8 +391,40 @@ def fish_lines(account: dict) -> list[str]:
     return lines
 
 
+def flow_share(account: dict) -> float | None:
+    """How much of a Google Flow account's monthly credit pie is filled, 0 to 1, or None."""
+    used = account.get("used")
+    return None if used is None else min(max(float(used), 0.0), 100.0) / 100.0
+
+
+def flow_lines(account: dict) -> list[str]:
+    """Readable monthly quota lines for one Google Flow account (local catalog estimate)."""
+    lines: list[str] = []
+    credits_used = account.get("credits_used")
+    limit = account.get("monthly_limit")
+    if credits_used is not None and limit is not None:
+        resets = f" · resets {clock(account['resets_at'])}" if account.get("resets_at") is not None else ""
+        tier = str(account.get("tier") or "").capitalize()
+        tier_prefix = f"{tier} " if tier else ""
+        if limit > 0:
+            pct = account.get("used")
+            pct_s = f" ({pct:.0f}%)" if isinstance(pct, (int, float)) else ""
+            lines.append(f"{tier_prefix}{credits_used:,} / {limit:,} credits used{pct_s}{resets}")
+        else:
+            lines.append(f"{tier_prefix}{credits_used:,} credits used{resets}")
+    videos = int(account.get("videos") or 0)
+    if videos > 0:
+        by_model = account.get("by_model") or {}
+        top = [f"{name} {cr:,}" for name, cr in list(by_model.items())[:3]]
+        breakdown = f" · {', '.join(top)}" if top else ""
+        noun = "video" if videos == 1 else "videos"
+        lines.append(f"{videos:,} {noun} this month{breakdown}")
+    return lines
+
+
 def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None, images: dict | None = None,
-         gemini_images: dict | None = None, fish: list[dict] | None = None) -> NSMenu:
+         gemini_images: dict | None = None, fish: list[dict] | None = None,
+         flow: list[dict] | None = None) -> NSMenu:
     """Makes the menu say what `report` does: the app/repo name at the top, a row per CLI with its pie,
     ticked for the one the next pass opens on, and under it a row per window,
     then why, where its reading failed or has stopped refreshing; under
@@ -424,6 +457,15 @@ def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None, imag
             menu.addItem_(row(agy_images_line(gemini_images), level=1))
         if usage["error"]:
             menu.addItem_(row(why(usage), level=1, enabled=False))
+    for account in flow or []:
+        menu.addItem_(NSMenuItem.separatorItem())
+        head = row(account["name"])
+        head.setImage_(pie(flow_share(account), ROW_ICON_SIZE))
+        menu.addItem_(head)
+        for line in flow_lines(account):
+            menu.addItem_(row(line, level=1))
+        if account.get("error"):
+            menu.addItem_(row(why(account), level=1, enabled=False))
     for account in fish or []:
         menu.addItem_(NSMenuItem.separatorItem())
         head = row(account["name"])
@@ -462,22 +504,27 @@ class UsageBar:
         self.shown = load_shown(settings)
         self.report: dict | None = None
         self.fish: list[dict] | None = None
+        self.flow: list[dict] | None = None
         self.picker = Picker.alloc().init()
         self.picker.chosen = self.choose
 
-    def show(self, report: dict | None, fish: list[dict] | None = None) -> None:
+    def show(self, report: dict | None, fish: list[dict] | None = None,
+             flow: list[dict] | None = None) -> None:
         self.report = report
         if fish is not None:
             self.fish = fish
+        if flow is not None:
+            self.flow = flow
         self.item.button().setImage_(pie(icon_share(report, self.shown), ICON_SIZE))
-        fill(self.menu, report, self.shown, self.picker, codex_images.today(), agy_images.window(), self.fish)
+        fill(self.menu, report, self.shown, self.picker, codex_images.today(), agy_images.window(),
+             self.fish, self.flow)
 
     def choose(self, shown: str) -> None:
         """"Show in the menu bar" was set to `shown`: kept for the next start
         and drawn now, not at the next reading."""
         self.shown = shown
         save_shown(shown, self.settings)
-        self.show(self.report, self.fish)
+        self.show(self.report, self.fish, self.flow)
 
 
 def pause(follow_up_at: float | None) -> float:
@@ -490,7 +537,8 @@ def pause(follow_up_at: float | None) -> float:
 
 def watch(read: Callable[[], dict], show: Callable[..., None],
           follow_up: Callable[[], float | None] = lambda: None,
-          read_fish: Callable[[], list[dict]] | None = None) -> None:
+          read_fish: Callable[[], list[dict]] | None = None,
+          read_flow: Callable[[], list[dict]] | None = None) -> None:
     """Reads usage every POLL_SECONDS for as long as the app runs, or sooner
     where `follow_up` names the hour a refusal said to come back, and hands
     each report to `show`, one reading at a time so slow ones never pile up. A
@@ -502,12 +550,21 @@ def watch(read: Callable[[], dict], show: Callable[..., None],
         except Exception:
             traceback.print_exc()
             report = None
+        fish = None
         if read_fish is not None:
             try:
                 fish = read_fish()
             except Exception:
                 traceback.print_exc()
-                fish = None
+        flow = None
+        if read_flow is not None:
+            try:
+                flow = read_flow()
+            except Exception:
+                traceback.print_exc()
+        if read_flow is not None:
+            show(report, fish, flow)
+        elif read_fish is not None:
             show(report, fish)
         else:
             show(report)
@@ -521,10 +578,11 @@ def main() -> int:
     usage = Usage(accounts=list, shared=SHARED, cache_seconds=300)
     extra = ExtraAccounts()
     fish = fish_usage.FishUsage()
+    flow = flow_usage.FlowUsage()
     # The reading happens off the main thread, so a slow one never holds the
     # menu bar up, and each report is drawn back on it.
     threading.Thread(target=watch, args=(partial(read_codex_gemini, usage, extra), partial(AppHelper.callAfter, bar.show),
-                                         usage.follow_up_at, fish.read),
+                                         usage.follow_up_at, fish.read, flow.read),
                      daemon=True).start()
     # Ctrl+C quits one started by hand. A crash ends the process for launchd to
     # start again, rather than asking in a panel whether to carry on.
