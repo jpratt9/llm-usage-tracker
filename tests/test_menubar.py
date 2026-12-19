@@ -398,3 +398,25 @@ def test_google_flow_quota_nests_under_its_matching_gemini_login():
     g3 = titles.index("Gemini 3 · xxth3xb1llyxx@gmail.com (Laptop-KLGSPQ8B · Appeal Pending)")
     assert titles[g3 + 1] == "  Appeal pending — not polled"
     assert titles[g3 + 2] == f"  Flow 0/25k (0%, {clock(resets)})"
+
+
+def test_usage_bar_seeds_placeholder_item_so_menu_opens_immediately(tmp_path):
+    NSApplication.sharedApplication().setActivationPolicy_(NSApplicationActivationPolicyAccessory)
+    bar = menubar.UsageBar(settings=tmp_path / "settings.json")
+    assert bar.menu.numberOfItems() >= 1
+    assert bar.menu.itemAtIndex_(0).title() == "Loading usage…"
+
+
+def test_watch_runs_report_fish_and_flow_polls_together(waits):
+    shown = []
+    with pytest.raises(Enough):
+        watch(
+            lambda: {"engine": "codex"},
+            lambda r, f, fl: shown.append((r, f, fl)),
+            read_fish=lambda: [{"name": "Fish Audio"}],
+            read_flow=lambda: [{"key": "flow-1"}],
+        )
+    assert shown == [
+        ({"engine": "codex"}, [{"name": "Fish Audio"}], [{"key": "flow-1"}]),
+        ({"engine": "codex"}, [{"name": "Fish Audio"}], [{"key": "flow-1"}]),
+    ]
