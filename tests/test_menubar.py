@@ -420,3 +420,14 @@ def test_watch_runs_report_fish_and_flow_polls_together(waits):
         ({"engine": "codex"}, [{"name": "Fish Audio"}], [{"key": "flow-1"}]),
         ({"engine": "codex"}, [{"name": "Fish Audio"}], [{"key": "flow-1"}]),
     ]
+
+
+def test_a_long_row_is_cut_short_on_one_line_with_its_whole_text_as_the_tooltip():
+    error = "ssh johnsthinkpad: Command timed out after 20s: " + "x" * 200 + "\nsecond line"
+    long = menubar.row(error, level=1, enabled=False)
+    assert len(long.title()) <= menubar.MAX_ROW and long.title().endswith("…") and "\n" not in long.title()
+    assert long.toolTip() == error
+    assert long.isEnabled()  # so hovering it shows the tooltip; it's greyed by its colour instead
+    assert long.attributedTitle().string() == long.title()
+    short = menubar.row("Weekly 100% (Mon 3:37 PM)", level=1, enabled=False)
+    assert short.title() == "Weekly 100% (Mon 3:37 PM)" and short.toolTip() is None and not short.isEnabled()

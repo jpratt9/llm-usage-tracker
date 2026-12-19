@@ -40,9 +40,10 @@ from pathlib import Path
 from typing import Callable
 
 from AppKit import (NSApplication, NSApplicationActivationPolicyAccessory, NSBezierPath, NSColor,
-                    NSControlStateValueOn, NSImage, NSInsetRect, NSMakePoint, NSMenu, NSMenuItem, NSMidX,
-                    NSMidY, NSStatusBar, NSVariableStatusItemLength, NSWidth)
-from Foundation import NSObject
+                    NSControlStateValueOn, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSImage,
+                    NSInsetRect, NSMakePoint, NSMenu, NSMenuItem, NSMidX, NSMidY, NSStatusBar,
+                    NSVariableStatusItemLength, NSWidth)
+from Foundation import NSAttributedString, NSObject
 from PyObjCTools import AppHelper
 
 import agy_images
@@ -65,6 +66,8 @@ POLL_SECONDS = 30
 # Points. The menu bar's own icons are about this big, and a menu row's a little smaller.
 ICON_SIZE = 18
 ROW_ICON_SIZE = 14
+# A row's characters before it's cut short with its whole text as a tooltip, so one long error can't widen the menu
+MAX_ROW = 80
 
 
 def clock(at: float) -> str:
@@ -373,10 +376,21 @@ def pie(filled: float | None, size: float) -> NSImage:
 
 def row(title: str, level: int = 0, enabled: bool = True) -> NSMenuItem:
     """A menu row to read, not choose. One that isn't enabled is greyed: a
-    reason, where numbers should have been."""
-    item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, None, "")
+    reason, where numbers should have been. One longer than MAX_ROW (a long
+    error) is cut short on one line, its whole text the tooltip hovering it
+    shows; it stays enabled so the hover reaches it, greyed by its colour."""
+    shown = " ".join(title.split())
+    if len(shown) <= MAX_ROW:
+        item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, None, "")
+        item.setEnabled_(enabled)
+    else:
+        item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(shown[:MAX_ROW - 1].rstrip() + "…", None, "")
+        item.setToolTip_(title)
+        if not enabled:
+            item.setAttributedTitle_(NSAttributedString.alloc().initWithString_attributes_(
+                item.title(), {NSFontAttributeName: NSFont.menuFontOfSize_(0),
+                               NSForegroundColorAttributeName: NSColor.disabledControlTextColor()}))
     item.setIndentationLevel_(level)
-    item.setEnabled_(enabled)
     return item
 
 
