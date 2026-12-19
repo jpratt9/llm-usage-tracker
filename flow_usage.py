@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -293,4 +294,8 @@ class FlowUsage:
 
     def read(self) -> list[dict]:
         overrides = _load_slot_overrides(self._config_path)
-        return [self._read_slot(self._effective_slot(slot, overrides)) for slot in self._slots]
+        effective = [self._effective_slot(slot, overrides) for slot in self._slots]
+        if len(effective) <= 1:
+            return [self._read_slot(slot) for slot in effective]
+        with ThreadPoolExecutor(max_workers=len(effective)) as pool:
+            return list(pool.map(self._read_slot, effective))

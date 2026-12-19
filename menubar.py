@@ -34,6 +34,7 @@ import sys
 import threading
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 from typing import Callable
@@ -571,6 +572,9 @@ class UsageBar:
         self.menu = NSMenu.alloc().init()
         # Every row is there to be read, so none is greyed for having no action.
         self.menu.setAutoenablesItems_(False)
+        # Seed a placeholder item immediately: macOS AppKit refuses to open a 0-item NSMenu while the
+        # first background poll is still in flight.
+        self.menu.addItem_(row("Loading usage…", enabled=False))
         self.item.setMenu_(self.menu)
         self.item.button().setImage_(pie(None, ICON_SIZE))
         self.settings = settings
@@ -617,30 +621,29 @@ def watch(read: Callable[[], dict], show: Callable[..., None],
     each report to `show`, one reading at a time so slow ones never pile up. A
     reading that blows up is shown as None, its traceback left in the log,
     rather than ending the watching."""
-    while True:
+    def _safe_call(fn, default):
         try:
-            report = read()
+            return fn()
         except Exception:
             traceback.print_exc()
-            report = None
-        fish = None
-        if read_fish is not None:
-            try:
-                fish = read_fish()
-            except Exception:
-                traceback.print_exc()
-        flow = None
-        if read_flow is not None:
-            try:
-                flow = read_flow()
-            except Exception:
-                traceback.print_exc()
-        if read_flow is not None:
-            show(report, fish, flow)
-        elif read_fish is not None:
-            show(report, fish)
-        else:
+            return default
+
+    while True:
+        if read_fish is None and read_flow is None:
+            report = _safe_call(read, None)
             show(report)
+        else:
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                fut_report = pool.submit(_safe_call, read, None)
+                fut_fish = pool.submit(_safe_call, read_fish, None) if read_fish is not None else None
+                fut_flow = pool.submit(_safe_call, read_flow, None) if read_flow is not None else None
+                report = fut_report.result()
+                fish = fut_fish.result() if fut_fish is not None else None
+                flow = fut_flow.result() if fut_flow is not None else None
+            if read_flow is not None:
+                show(report, fish, flow)
+            else:
+                show(report, fish)
         time.sleep(pause(follow_up()))
 
 
