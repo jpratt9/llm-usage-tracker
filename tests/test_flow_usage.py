@@ -107,9 +107,17 @@ def test_flow_usage_aggregates_across_hosts_and_renders_in_menubar(tmp_path: Pat
     assert menu.numberOfItems() >= 2
 
     from test_menubar import answer, rows
-    rendered = [title for title, _, _ in rows(menubar.fill(NSMenu.alloc().init(), answer(), flow=accounts))]
-    assert "Flow 1 · billpratt99@gmail.com (ThinkPad, Mac)" in rendered
-    assert any("Ultra 5,250 / 25,000 credits used (21%)" in line for line in rendered)
-    assert any("210 videos this month · Omni 1.2 Flash 4,250, Veo 3.1 Lite 1,000" in line for line in rendered)
-    assert "Flow 2 · johnpratt439@gmail.com (Pratt Solutions)" in rendered
-    assert "Flow 3 · xxth3xb1llyxx@gmail.com (Laptop-KLGSPQ8B)" in rendered
+    report = answer()
+    report["gemini"]["email"] = "billpratt99@gmail.com"
+    report["gemini_extra"] = [
+        {"key": "gemini-2", "name": "Gemini 2 · johnpratt439@gmail.com (Pratt Solutions)",
+         "email": "johnpratt439@gmail.com", "ok": True, "error": None, "checked_at": 1.0,
+         "windows": [], "back_at": None},
+        {"key": "gemini-3", "name": "Gemini 3 · xxth3xb1llyxx@gmail.com (Laptop-KLGSPQ8B · Appeal Pending)",
+         "email": "xxth3xb1llyxx@gmail.com", "ok": False, "error": "Appeal pending — not polled", "checked_at": None,
+         "windows": [], "back_at": None},
+    ]
+    rendered = [title for title, _, _ in rows(menubar.fill(NSMenu.alloc().init(), report, flow=accounts))]
+    assert not any(line.startswith("Flow 1") or line.startswith("Flow 2") or line.startswith("Flow 3") for line in rendered)
+    assert any("Flow 5,250 / 25,000 credits used (21%) · 210 videos" in line for line in rendered)
+    assert sum(1 for line in rendered if "Flow 0 / 25,000 credits used (0%)" in line) == 2
