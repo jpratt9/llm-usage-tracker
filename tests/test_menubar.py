@@ -112,10 +112,8 @@ def test_the_menu_lists_every_cli_with_its_windows_as_the_share_used_ticking_the
     codex = report["codex"]
 
     assert rows(fill(NSMenu.alloc().init(), report)) == [
-        ("AI Usage Tracker", False, True),
-        ("", False, True),
         ("Codex", True, False),
-        (f"  Weekly 60% used · resets {clock(codex['windows'][0]['resets_at'])}", False, False),
+        (f"  Weekly 60% ({clock(codex['windows'][0]['resets_at'])})", False, False),
         ("", False, True),
         ("Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)", False, False),
         ("  agy isn't signed in", False, True),
@@ -158,9 +156,9 @@ def test_secondary_codex_and_remote_gemini_slots_show_email_and_boxes(tmp_path):
     titles = [title for title, _, _ in rows(menu)]
     assert "Codex" in titles and "Codex 2" in titles
     assert "Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)" in titles
-    assert "  AI Credits 500 left" in titles
+    assert any("Credits 500" in t for t in titles)
     assert "Gemini 2 · johnpratt439@gmail.com (Pratt Solutions)" in titles
-    assert "  AI Credits 250 left" in titles
+    assert any("Credits 250" in t for t in titles)
     assert "Gemini 3 · xxth3xb1llyxx@gmail.com (Laptop-KLGSPQ8B · Appeal Pending)" in titles
     assert "  Appeal pending — not polled" in titles
     assert (
@@ -186,8 +184,8 @@ def test_every_cli_in_the_menu_has_a_pie_of_its_own():
 def test_the_menu_says_the_next_pass_waits_and_ticks_nothing_while_every_cli_is_spent():
     menu = rows(fill(NSMenu.alloc().init(), answer(engine=None)))
 
-    assert menu[:5] == [("AI Usage Tracker", False, True), ("", False, True),
-                        ("Every CLI's usage is spent: the next pass waits", False, True), ("", False, True),
+    assert menu[:3] == [("Every CLI's usage is spent: the next pass waits", False, True),
+                        ("", False, True),
                         ("Codex", False, False)]
     assert not any(ticked for _, ticked, _ in menu)
 
@@ -196,8 +194,6 @@ def test_each_answer_replaces_the_menu_and_one_that_never_came_says_why():
     menu = fill(NSMenu.alloc().init(), answer())
 
     assert rows(fill(menu, None)) == [
-        ("AI Usage Tracker", False, True),
-        ("", False, True),
         ("Couldn't read the usage windows: menubar.log says why", False, True),
     ]
 
@@ -234,13 +230,11 @@ def test_the_menu_shows_what_it_reads_itself_with_nothing_else_running():
     assert not claude_called
     assert icon_share(report) == pytest.approx(0.12)
     assert rows(fill(NSMenu.alloc().init(), report)) == [
-        ("AI Usage Tracker", False, True),
-        ("", False, True),
         ("Codex", True, False),
-        ("  Session 12% used", False, False),
+        ("  Session 12%", False, False),
         ("", False, True),
         ("Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)", False, False),
-        ("  Session 25% used", False, False),
+        ("  Session 25%", False, False),
         ("", False, True),
         ("Show in the menu bar", False, False),
     ]
@@ -345,9 +339,10 @@ def test_the_days_codex_pictures_are_a_row_under_codex():
     images = {"count": 44, "limit": 1600, "used": 2.75, "resets_at": time.time() + HOUR}
     menu = rows(fill(NSMenu.alloc().init(), answer(), images=images))
     codex = menu.index(("Codex", True, False))
-    assert menu[codex + 2] == (f"  Images 44 of about 1600 today · resets {clock(images['resets_at'])}", False, False)
+    assert f"Images 44/1,600 ({clock(images['resets_at'])})" in menu[codex + 1][0]
     assert ("Codex images", False, False) not in menu
-    assert rows(fill(NSMenu.alloc().init(), answer())) == [row for row in menu if "Images" not in row[0]]
+    without = rows(fill(NSMenu.alloc().init(), answer()))
+    assert all("Images" not in title for title, _, _ in without)
 
 
 def test_fish_audio_accounts_show_api_credit_and_monthly_package_quota():
@@ -362,8 +357,7 @@ def test_fish_audio_accounts_show_api_credit_and_monthly_package_quota():
     ]
     menu = rows(fill(NSMenu.alloc().init(), answer(), fish=fish))
     i = menu.index(("Fish Audio", False, False))
-    assert menu[i + 1] == ("  API credit $66.04 of $100.00 left", False, False)
-    assert menu[i + 2] == (f"  Plus 250,000 / 250,000 credits left · resets {clock(resets)}", False, False)
+    assert menu[i + 1] == (f"  API $66.04/$100 · Plus 250k/250k ({clock(resets)})", False, False)
     j = menu.index(("Fish Audio 2", False, False))
     assert menu[j + 1] == ("  Fish Audio API said 401", False, True)
 
@@ -396,11 +390,11 @@ def test_google_flow_quota_nests_under_its_matching_gemini_login():
     assert not any(t.startswith("Flow 1") or t.startswith("Flow 2") or t.startswith("Flow 3") for t in titles)
 
     g1 = titles.index("Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)")
-    assert f"  Flow 8,866 / 25,000 credits used (36%) · 582 videos · resets {clock(resets)}" in titles[g1 + 1 : g1 + 4]
+    assert f"  Flow 8,866/25k (36%, 582v, {clock(resets)})" in titles[g1 + 1 : g1 + 4]
 
     g2 = titles.index("Gemini 2 · johnpratt439@gmail.com (Pratt Solutions)")
-    assert titles[g2 + 2] == f"  Flow 18 / 25,000 credits used (0%) · 1 video · resets {clock(resets)}"
+    assert titles[g2 + 2] == f"  Flow 18/25k (0%, 1v, {clock(resets)})"
 
     g3 = titles.index("Gemini 3 · xxth3xb1llyxx@gmail.com (Laptop-KLGSPQ8B · Appeal Pending)")
     assert titles[g3 + 1] == "  Appeal pending — not polled"
-    assert titles[g3 + 2] == f"  Flow 0 / 25,000 credits used (0%) · resets {clock(resets)}"
+    assert titles[g3 + 2] == f"  Flow 0/25k (0%, {clock(resets)})"

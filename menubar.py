@@ -312,10 +312,23 @@ def save_shown(shown: str, path: Path = SETTINGS) -> None:
     path.write_text(json.dumps({"shown": shown}), encoding="utf-8")
 
 
+def _compact_count(value: int) -> str:
+    """Format exact thousands compactly (`25000` -> `25k`, `250000` -> `250k`), else comma-formatted."""
+    if value >= 1000 and value % 1000 == 0:
+        return f"{value // 1000}k"
+    return f"{value:,}"
+
+
+def _compact_dollars(value: float) -> str:
+    if abs(value - round(value)) < 0.005 and value >= 1:
+        return f"${int(round(value))}"
+    return f"${value:.2f}"
+
+
 def window_line(window: dict) -> str:
-    """"Session 8% used · resets 4:00 PM": a window as the share used, never the share left."""
-    resets = f" · resets {clock(window['resets_at'])}" if window["resets_at"] is not None else ""
-    return f"{window['label']} {window['used']:.0f}% used{resets}"
+    """"Session 8% (4:00 PM)": compact window share used and reset time."""
+    resets = f" ({clock(window['resets_at'])})" if window["resets_at"] is not None else ""
+    return f"{window['label']} {window['used']:.0f}%{resets}"
 
 
 def why(usage: dict) -> str:
@@ -387,14 +400,14 @@ def choices(report: dict, shown: str, target) -> NSMenuItem:
 
 
 def images_line(images: dict) -> str:
-    """"Images 44 of about 1600 today · resets 12:00 AM": the day's Codex pictures (codex_images.today's)."""
-    return f"Images {images['count']} of about {images['limit']} today · resets {clock(images['resets_at'])}"
+    """"Images 44/1,600 (12:00 AM)": compact day's Codex pictures (codex_images.today's)."""
+    return f"Images {images['count']:,}/{images['limit']:,} ({clock(images['resets_at'])})"
 
 
 def agy_images_line(images: dict) -> str:
-    """"Images 44 of about 666 in the last 5 hours · oldest drops off 3:12 PM": agy's pictures (agy_images.window's)."""
-    frees = f" · oldest drops off {clock(images['frees_at'])}" if images["frees_at"] is not None else ""
-    return f"Images {images['count']} of about {images['limit']} in the last 5 hours{frees}"
+    """"Images 44/666 (5h, 3:12 PM)": compact agy pictures of the last five hours."""
+    frees = f", {clock(images['frees_at'])}" if images["frees_at"] is not None else ""
+    return f"Images {images['count']:,}/{images['limit']:,} (5h{frees})"
 
 
 def fish_share(account: dict) -> float | None:
@@ -404,21 +417,21 @@ def fish_share(account: dict) -> float | None:
 
 
 def fish_lines(account: dict) -> list[str]:
-    """Readable quota lines for one Fish Audio account: API credit balance and monthly package credits."""
-    lines: list[str] = []
+    """Single compact quota line for one Fish Audio account: API credit balance and monthly package credits."""
+    parts: list[str] = []
     avail = account.get("available_credit")
     top_up = account.get("cumulative_top_up")
     if avail is not None:
         if top_up and top_up > 0:
-            lines.append(f"API credit ${avail:.2f} of ${top_up:.2f} left")
+            parts.append(f"API ${avail:.2f}/{_compact_dollars(top_up)}")
         else:
-            lines.append(f"API credit ${avail:.2f} left")
+            parts.append(f"API ${avail:.2f}")
     bal, total = account.get("package_balance"), account.get("package_total")
     if bal is not None and total:
         plan = (account.get("package_type") or "Plan").capitalize()
-        resets = f" · resets {clock(account['resets_at'])}" if account.get("resets_at") is not None else ""
-        lines.append(f"{plan} {bal:,} / {total:,} credits left{resets}")
-    return lines
+        resets = f" ({clock(account['resets_at'])})" if account.get("resets_at") is not None else ""
+        parts.append(f"{plan} {_compact_count(int(bal))}/{_compact_count(int(total))}{resets}")
+    return [" · ".join(parts)] if parts else []
 
 
 def flow_share(account: dict) -> float | None:
@@ -428,25 +441,34 @@ def flow_share(account: dict) -> float | None:
 
 
 def flow_lines(account: dict) -> list[str]:
-    """Compact single-line monthly Google Flow quota summary for nesting under its Gemini login."""
+    """Ultra-compact Google Flow quota snippet for nesting under its Gemini login."""
     credits_used = account.get("credits_used")
     limit = account.get("monthly_limit")
     if credits_used is None or limit is None:
         return []
-    parts: list[str] = []
+    meta: list[str] = []
     if limit > 0:
         pct = account.get("used")
-        pct_s = f" ({pct:.0f}%)" if isinstance(pct, (int, float)) else ""
-        parts.append(f"Flow {credits_used:,} / {limit:,} credits used{pct_s}")
+        if isinstance(pct, (int, float)):
+            meta.append(f"{pct:.0f}%")
+        head = f"Flow {_compact_count(int(credits_used))}/{_compact_count(int(limit))}"
     else:
-        parts.append(f"Flow {credits_used:,} credits used")
+        head = f"Flow {_compact_count(int(credits_used))}"
     videos = int(account.get("videos") or 0)
     if videos > 0:
-        noun = "video" if videos == 1 else "videos"
-        parts.append(f"{videos:,} {noun}")
+        meta.append(f"{videos:,}v")
     if account.get("resets_at") is not None:
-        parts.append(f"resets {clock(account['resets_at'])}")
-    return [" · ".join(parts)]
+        meta.append(clock(account["resets_at"]))
+    suffix = f" ({', '.join(meta)})" if meta else ""
+    return [f"{head}{suffix}"]
+
+
+def _engine_group(engine: str) -> str:
+    if engine == CODEX or engine.startswith("codex-"):
+        return CODEX
+    if engine == GEMINI or engine.startswith("gemini-"):
+        return GEMINI
+    return engine
 
 
 def _flow_for_gemini(engine: str, usage: dict, flow: list[dict] | None) -> dict | None:
@@ -471,15 +493,9 @@ def _flow_for_gemini(engine: str, usage: dict, flow: list[dict] | None) -> dict 
 def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None, images: dict | None = None,
          gemini_images: dict | None = None, fish: list[dict] | None = None,
          flow: list[dict] | None = None) -> NSMenu:
-    """Makes the menu say what `report` does: the app/repo name at the top, a row per CLI with its pie,
-    ticked for the one the next pass opens on, and under it a row per window,
-    then why, where its reading failed or has stopped refreshing; under
-    Codex's, given `images`, the day's pictures, and under each Gemini login,
-    its agy pictures (`gemini_images` on Gemini 1) and monthly Google Flow credits (`flow`);
-    then any Fish Audio accounts (`fish`). Last comes the choice of what the icon shows, `shown` ticked."""
+    """Build a compact menu grouped by provider (Codex | Gemini+Flow | Fish Audio), merging windows and
+    secondary metrics onto 1-2 lines per account."""
     menu.removeAllItems()
-    menu.addItem_(row(APP_NAME, enabled=False))
-    menu.addItem_(NSMenuItem.separatorItem())
     if report is None:
         menu.addItem_(row("Couldn't read the usage windows: menubar.log says why", enabled=False))
         return menu
@@ -487,32 +503,44 @@ def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None, imag
     if active is None:
         menu.addItem_(row("Every CLI's usage is spent: the next pass waits", enabled=False))
         menu.addItem_(NSMenuItem.separatorItem())
-    for n, (engine, usage) in enumerate(engines(report)):
-        if n:
+    prev_group: str | None = None
+    for engine, usage in engines(report):
+        group = _engine_group(engine)
+        if prev_group is not None and group != prev_group:
             menu.addItem_(NSMenuItem.separatorItem())
+        prev_group = group
+
         name = row(engine_name(engine, usage))
         name.setImage_(pie(share(usage), ROW_ICON_SIZE))
         if engine == active:
             name.setState_(NSControlStateValueOn)
         menu.addItem_(name)
-        for window in usage["windows"]:
-            menu.addItem_(row(window_line(window), level=1))
+
+        primary_parts = [window_line(window) for window in usage["windows"]]
         if usage.get("ai_credits") is not None:
-            menu.addItem_(row(f"AI Credits {int(usage['ai_credits']):,} left", level=1))
+            primary_parts.append(f"Credits {int(usage['ai_credits']):,}")
         if engine == CODEX and images is not None:
-            menu.addItem_(row(images_line(images), level=1))
-        if engine == GEMINI and gemini_images is not None:
-            menu.addItem_(row(agy_images_line(gemini_images), level=1))
+            primary_parts.append(images_line(images))
+        if primary_parts:
+            menu.addItem_(row(" · ".join(primary_parts), level=1))
+
         if usage["error"]:
             menu.addItem_(row(why(usage), level=1, enabled=False))
+
+        secondary_parts: list[str] = []
+        if engine == GEMINI and gemini_images is not None:
+            secondary_parts.append(agy_images_line(gemini_images))
         flow_acc = _flow_for_gemini(engine, usage, flow)
         if flow_acc is not None:
-            for line in flow_lines(flow_acc):
-                menu.addItem_(row(line, level=1))
-            if flow_acc.get("error"):
-                menu.addItem_(row(f"Flow: {why(flow_acc)}", level=1, enabled=False))
-    for account in fish or []:
+            secondary_parts.extend(flow_lines(flow_acc))
+        if secondary_parts:
+            menu.addItem_(row(" · ".join(secondary_parts), level=1))
+        if flow_acc is not None and flow_acc.get("error"):
+            menu.addItem_(row(f"Flow: {why(flow_acc)}", level=1, enabled=False))
+
+    if fish:
         menu.addItem_(NSMenuItem.separatorItem())
+    for account in fish or []:
         head = row(account["name"])
         head.setImage_(pie(fish_share(account), ROW_ICON_SIZE))
         menu.addItem_(head)
