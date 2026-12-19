@@ -163,6 +163,10 @@ class ExtraAccounts:
     def primary_credits(self) -> int | None:
         return self._cached_credits("gemini", self._read_primary_credits)
 
+    def remote_codex_images(self) -> dict[str, int]:
+        """The day's Codex pictures by login drawn on JohnsThinkpad, read at most once a ttl."""
+        return self._cached_credits("codex-images-remote", codex_images.remote_today) or {}
+
     def _read_one(
         self,
         key: str,
@@ -232,7 +236,7 @@ class ExtraAccounts:
 
     def read(self) -> tuple[list[dict], list[dict]]:
         codex_list = [
-            self._read_one(key, name, home, self._read_codex)
+            self._read_one(key, name, home, self._read_codex, meta={"folder": home.name})
             for key, name, home in self._codex_homes()
         ]
         gemini_list = [self._read_gemini_slot(slot) for slot in self._gemini_slots()]
@@ -241,7 +245,8 @@ class ExtraAccounts:
 
 def read_codex_gemini(usage: Usage, extra: ExtraAccounts | None = None) -> dict:
     """Read Codex and Gemini usage (including remote-box Gemini slots) without querying Claude."""
-    codex = {**usage.codex(), "back_at": usage.back_at(CODEX)}
+    codex = {**usage.codex(), "back_at": usage.back_at(CODEX), "folder": codex_usage.CODEX_HOME.name,
+             "name": codex_usage.login_name("Codex", codex_usage.CODEX_HOME)}
     primary_slot = gemini_usage.PRIMARY_GEMINI_SLOT
     gemini = {
         **usage.gemini(),
@@ -259,6 +264,7 @@ def read_codex_gemini(usage: Usage, extra: ExtraAccounts | None = None) -> dict:
         p_credits = extra.primary_credits()
         if p_credits is not None:
             gemini["ai_credits"] = p_credits
+        report["codex_images_remote"] = extra.remote_codex_images()
         codex_extra, gemini_extra = extra.read()
         if codex_extra:
             report["codex_extra"] = codex_extra
@@ -414,6 +420,14 @@ def choices(report: dict, shown: str, target) -> NSMenuItem:
     return item
 
 
+def codex_pictures(report: dict | None) -> dict[str, dict]:
+    """fill's `images`: each Codex login's day's pictures by its folder (.codex-images-2), the ones counted on this
+    Mac plus the ones on JohnsThinkpad (the report's codex_images_remote)."""
+    remote = (report or {}).get("codex_images_remote") or {}
+    return {usage["folder"]: codex_images.today(account=usage["folder"], more=remote.get(usage["folder"], 0))
+            for _, usage in engines(report or {}) if usage.get("folder")}
+
+
 def images_line(images: dict) -> str:
     """"Images 44/1,600 (12:00 AM)": compact day's Codex pictures (codex_images.today's)."""
     return f"Images {images['count']:,}/{images['limit']:,} ({clock(images['resets_at'])})"
@@ -534,8 +548,8 @@ def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None, imag
         primary_parts = [window_line(window) for window in usage["windows"]]
         if usage.get("ai_credits") is not None:
             primary_parts.append(f"Credits {int(usage['ai_credits']):,}")
-        if engine == CODEX and images is not None:
-            primary_parts.append(images_line(images))
+        if images is not None and usage.get("folder") in images:
+            primary_parts.append(images_line(images[usage["folder"]]))
         if primary_parts:
             menu.addItem_(row(" · ".join(primary_parts), level=1))
 
@@ -607,7 +621,7 @@ class UsageBar:
         if flow is not None:
             self.flow = flow
         self.item.button().setImage_(pie(icon_share(report, self.shown), ICON_SIZE))
-        fill(self.menu, report, self.shown, self.picker, codex_images.today(), agy_images.window(),
+        fill(self.menu, report, self.shown, self.picker, codex_pictures(report), agy_images.window(),
              self.fish, self.flow)
 
     def choose(self, shown: str) -> None:

@@ -10,6 +10,7 @@ one JSON object a line, where interactive `token_count` events also record rate-
 limit windows and every turn records its context window usage (`session_context`).
 """
 
+import base64
 import json
 import os
 import re
@@ -50,7 +51,23 @@ def extra_codex_homes(home_dir: Path | None = None) -> list[tuple[str, str, Path
             continue
         found.append((int(match.group(1)), entry))
     found.sort(key=lambda item: item[0])
-    return [(f"codex-{n}", f"Codex {n}", path) for n, path in found]
+    return [(f"codex-{n}", login_name(f"Codex {n}", path), path) for n, path in found]
+
+
+def account_email(home: Path) -> str | None:
+    """The ChatGPT account a Codex login is signed in as, off its auth.json's id_token; None when it can't be read."""
+    try:
+        token = json.loads((home / "auth.json").read_text(encoding="utf-8"))["tokens"]["id_token"]
+        part = token.split(".")[1]
+        return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))).get("email")
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return None
+
+
+def login_name(name: str, home: Path) -> str:
+    """How the menu names a Codex login: "Codex 2 · billpratt99@gmail.com", or just `name` without an email."""
+    email = account_email(home)
+    return f"{name} · {email}" if email else name
 
 
 # Kept as a module constant for callers importing CODEX_HOME directly.

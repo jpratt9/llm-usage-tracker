@@ -1,3 +1,4 @@
+import base64
 import json
 import time
 from pathlib import Path
@@ -162,3 +163,11 @@ def test_read_limits_uses_live_app_server_when_signed_in_and_falls_back_to_rollo
     write_rollout(home, THREAD, [token_count(INFO, LIMITS)])
     monkeypatch.setattr(codex_usage, "read_live_limits", lambda h: (_ for _ in ()).throw(CodexUsageError("offline")))
     assert [w["used"] for w in read_limits(home)] == [61.0, 12.0]
+
+
+def test_a_codex_login_is_named_with_the_account_its_auth_json_signs_in_as(tmp_path):
+    import codex_usage
+    claims = base64.urlsafe_b64encode(json.dumps({"email": "billpratt99@gmail.com"}).encode()).decode().rstrip("=")
+    (tmp_path / "auth.json").write_text(json.dumps({"tokens": {"id_token": f"head.{claims}.sig"}}))
+    assert codex_usage.login_name("Codex 2", tmp_path) == "Codex 2 · billpratt99@gmail.com"
+    assert codex_usage.login_name("Codex", tmp_path / "signed-in-nowhere") == "Codex"

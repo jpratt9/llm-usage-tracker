@@ -219,7 +219,8 @@ def test_the_pie_with_nothing_to_show_is_a_faint_ring_and_every_pie_takes_the_me
     assert pie(None, SIZE).isTemplate() and pie(0.5, SIZE).isTemplate()
 
 
-def test_the_menu_shows_what_it_reads_itself_with_nothing_else_running():
+def test_the_menu_shows_what_it_reads_itself_with_nothing_else_running(monkeypatch, tmp_path):
+    monkeypatch.setattr(menubar.codex_usage, "CODEX_HOME", tmp_path / ".codex-images")  # signed in nowhere
     claude_called = []
     usage = Usage(read=lambda: claude_called.append(1) or {},
                   read_codex=lambda: [{"key": "five_hour", "label": "Session", "span": "", "used": 12.0, "resets_at": None}],
@@ -335,11 +336,18 @@ def test_the_choice_is_kept_between_starts_and_is_the_default_until_one_is_made(
     assert load_shown(settings) == AUTO
 
 
-def test_the_days_codex_pictures_are_a_row_under_codex():
-    images = {"count": 44, "limit": 1600, "used": 2.75, "resets_at": time.time() + HOUR}
-    menu = rows(fill(NSMenu.alloc().init(), answer(), images=images))
+def test_the_days_codex_pictures_are_a_row_under_each_codex_login():
+    day = {"count": 44, "limit": 1600, "used": 2.75, "resets_at": time.time() + HOUR}
+    report = answer()
+    report["codex"] = {**report["codex"], "folder": ".codex-images"}
+    report["codex_extra"] = [{**report["codex"], "key": "codex-2", "name": "Codex 2 · billpratt99@gmail.com",
+                              "folder": ".codex-images-2"}]
+    images = {".codex-images": day, ".codex-images-2": {**day, "count": 7}}
+    menu = rows(fill(NSMenu.alloc().init(), report, images=images))
     codex = menu.index(("Codex", True, False))
-    assert f"Images 44/1,600 ({clock(images['resets_at'])})" in menu[codex + 1][0]
+    assert f"Images 44/1,600 ({clock(day['resets_at'])})" in menu[codex + 1][0]
+    second = menu.index(("Codex 2 · billpratt99@gmail.com", False, False))
+    assert f"Images 7/1,600 ({clock(day['resets_at'])})" in menu[second + 1][0]
     assert ("Codex images", False, False) not in menu
     without = rows(fill(NSMenu.alloc().init(), answer()))
     assert all("Images" not in title for title, _, _ in without)
