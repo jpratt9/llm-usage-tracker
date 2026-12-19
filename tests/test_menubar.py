@@ -366,3 +366,41 @@ def test_fish_audio_accounts_show_api_credit_and_monthly_package_quota():
     assert menu[i + 2] == (f"  Plus 250,000 / 250,000 credits left · resets {clock(resets)}", False, False)
     j = menu.index(("Fish Audio 2", False, False))
     assert menu[j + 1] == ("  Fish Audio API said 401", False, True)
+
+
+def test_google_flow_quota_nests_under_its_matching_gemini_login():
+    resets = time.time() + 12 * 24 * HOUR
+    report = answer()
+    report["gemini"]["email"] = "billpratt99@gmail.com"
+    report["gemini_extra"] = [
+        {"key": "gemini-2", "name": "Gemini 2 · johnpratt439@gmail.com (Pratt Solutions)",
+         "email": "johnpratt439@gmail.com", "ok": True, "error": None, "checked_at": time.time(),
+         "windows": [{"key": "five_hour", "label": "Session", "used": 10.0, "resets_at": None}], "back_at": None},
+        {"key": "gemini-3", "name": "Gemini 3 · xxth3xb1llyxx@gmail.com (Laptop-KLGSPQ8B · Appeal Pending)",
+         "email": "xxth3xb1llyxx@gmail.com", "ok": False, "error": "Appeal pending — not polled", "checked_at": None,
+         "windows": [], "back_at": None},
+    ]
+    flow = [
+        {"key": "flow-1", "name": "Flow 1 · billpratt99@gmail.com (ThinkPad, Mac)",
+         "email": "billpratt99@gmail.com", "tier": "ultra", "credits_used": 8866,
+         "monthly_limit": 25000, "used": 35.5, "videos": 582, "resets_at": resets, "ok": True, "error": None},
+        {"key": "flow-2", "name": "Flow 2 · johnpratt439@gmail.com (Pratt Solutions)",
+         "email": "johnpratt439@gmail.com", "tier": "ultra", "credits_used": 18,
+         "monthly_limit": 25000, "used": 0.1, "videos": 1, "resets_at": resets, "ok": True, "error": None},
+        {"key": "flow-3", "name": "Flow 3 · xxth3xb1llyxx@gmail.com (Laptop-KLGSPQ8B)",
+         "email": "xxth3xb1llyxx@gmail.com", "tier": "ultra", "credits_used": 0,
+         "monthly_limit": 25000, "used": 0.0, "videos": 0, "resets_at": resets, "ok": True, "error": None},
+    ]
+    menu = rows(fill(NSMenu.alloc().init(), report, flow=flow))
+    titles = [title for title, _, _ in menu]
+    assert not any(t.startswith("Flow 1") or t.startswith("Flow 2") or t.startswith("Flow 3") for t in titles)
+
+    g1 = titles.index("Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)")
+    assert f"  Flow 8,866 / 25,000 credits used (36%) · 582 videos · resets {clock(resets)}" in titles[g1 + 1 : g1 + 4]
+
+    g2 = titles.index("Gemini 2 · johnpratt439@gmail.com (Pratt Solutions)")
+    assert titles[g2 + 2] == f"  Flow 18 / 25,000 credits used (0%) · 1 video · resets {clock(resets)}"
+
+    g3 = titles.index("Gemini 3 · xxth3xb1llyxx@gmail.com (Laptop-KLGSPQ8B · Appeal Pending)")
+    assert titles[g3 + 1] == "  Appeal pending — not polled"
+    assert titles[g3 + 2] == f"  Flow 0 / 25,000 credits used (0%) · resets {clock(resets)}"

@@ -428,28 +428,44 @@ def flow_share(account: dict) -> float | None:
 
 
 def flow_lines(account: dict) -> list[str]:
-    """Readable monthly quota lines for one Google Flow account (local catalog estimate)."""
-    lines: list[str] = []
+    """Compact single-line monthly Google Flow quota summary for nesting under its Gemini login."""
     credits_used = account.get("credits_used")
     limit = account.get("monthly_limit")
-    if credits_used is not None and limit is not None:
-        resets = f" · resets {clock(account['resets_at'])}" if account.get("resets_at") is not None else ""
-        tier = str(account.get("tier") or "").capitalize()
-        tier_prefix = f"{tier} " if tier else ""
-        if limit > 0:
-            pct = account.get("used")
-            pct_s = f" ({pct:.0f}%)" if isinstance(pct, (int, float)) else ""
-            lines.append(f"{tier_prefix}{credits_used:,} / {limit:,} credits used{pct_s}{resets}")
-        else:
-            lines.append(f"{tier_prefix}{credits_used:,} credits used{resets}")
+    if credits_used is None or limit is None:
+        return []
+    parts: list[str] = []
+    if limit > 0:
+        pct = account.get("used")
+        pct_s = f" ({pct:.0f}%)" if isinstance(pct, (int, float)) else ""
+        parts.append(f"Flow {credits_used:,} / {limit:,} credits used{pct_s}")
+    else:
+        parts.append(f"Flow {credits_used:,} credits used")
     videos = int(account.get("videos") or 0)
     if videos > 0:
-        by_model = account.get("by_model") or {}
-        top = [f"{name} {cr:,}" for name, cr in list(by_model.items())[:3]]
-        breakdown = f" · {', '.join(top)}" if top else ""
         noun = "video" if videos == 1 else "videos"
-        lines.append(f"{videos:,} {noun} this month{breakdown}")
-    return lines
+        parts.append(f"{videos:,} {noun}")
+    if account.get("resets_at") is not None:
+        parts.append(f"resets {clock(account['resets_at'])}")
+    return [" · ".join(parts)]
+
+
+def _flow_for_gemini(engine: str, usage: dict, flow: list[dict] | None) -> dict | None:
+    """Find the Google Flow account belonging to a Gemini slot (matched by email, then slot index)."""
+    if not flow or not (engine == GEMINI or engine.startswith("gemini-")):
+        return None
+    email = str(usage.get("email") or "").strip().lower()
+    if not email:
+        slot = gemini_usage.SLOTS_BY_KEY.get(engine)
+        email = slot.email.strip().lower() if slot is not None else ""
+    if email:
+        for account in flow:
+            if str(account.get("email") or "").strip().lower() == email:
+                return account
+    want_key = "flow-1" if engine == GEMINI else f"flow-{engine.removeprefix('gemini-')}"
+    for account in flow:
+        if account.get("key") == want_key:
+            return account
+    return None
 
 
 def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None, images: dict | None = None,
@@ -458,9 +474,9 @@ def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None, imag
     """Makes the menu say what `report` does: the app/repo name at the top, a row per CLI with its pie,
     ticked for the one the next pass opens on, and under it a row per window,
     then why, where its reading failed or has stopped refreshing; under
-    Codex's, given `images`, the day's pictures, and under Gemini's, given
-    `gemini_images`, agy's of the last five hours, which the pipelines count
-    themselves; then any Fish Audio accounts (`fish`). Last comes the choice of what the icon shows, `shown` ticked."""
+    Codex's, given `images`, the day's pictures, and under each Gemini login,
+    its agy pictures (`gemini_images` on Gemini 1) and monthly Google Flow credits (`flow`);
+    then any Fish Audio accounts (`fish`). Last comes the choice of what the icon shows, `shown` ticked."""
     menu.removeAllItems()
     menu.addItem_(row(APP_NAME, enabled=False))
     menu.addItem_(NSMenuItem.separatorItem())
@@ -489,15 +505,12 @@ def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None, imag
             menu.addItem_(row(agy_images_line(gemini_images), level=1))
         if usage["error"]:
             menu.addItem_(row(why(usage), level=1, enabled=False))
-    for account in flow or []:
-        menu.addItem_(NSMenuItem.separatorItem())
-        head = row(account["name"])
-        head.setImage_(pie(flow_share(account), ROW_ICON_SIZE))
-        menu.addItem_(head)
-        for line in flow_lines(account):
-            menu.addItem_(row(line, level=1))
-        if account.get("error"):
-            menu.addItem_(row(why(account), level=1, enabled=False))
+        flow_acc = _flow_for_gemini(engine, usage, flow)
+        if flow_acc is not None:
+            for line in flow_lines(flow_acc):
+                menu.addItem_(row(line, level=1))
+            if flow_acc.get("error"):
+                menu.addItem_(row(f"Flow: {why(flow_acc)}", level=1, enabled=False))
     for account in fish or []:
         menu.addItem_(NSMenuItem.separatorItem())
         head = row(account["name"])
