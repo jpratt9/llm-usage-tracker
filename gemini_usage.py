@@ -2,8 +2,8 @@
 
 Each Gemini account lives on its own machine with its own native Antigravity login
 (no multi-account token-file swapping or SSH_CONNECTION spoofing on one host):
-  - Slot 1: billpratt99@gmail.com  (Mac, ThinkPad)     — read locally via native `agy usage --json`
-  - Slot 2: johnpratt439@gmail.com (Pratt Solutions)   — read over SSH from `pratt-solutions`
+  - Slot 1: billpratt99@gmail.com  (Mac)               — read locally via native `agy usage --json`
+  - Slot 2: johnpratt439@gmail.com (ThinkPad)          — read over SSH from `johnsthinkpad`
   - Slot 3: xxth3xb1llyxx@gmail.com (Appeal Pending)   — paused (not polled while appeal is pending)
 
 agy reports how much of a window is *left*. The menu bar reads how much is gone, so
@@ -14,10 +14,15 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 from dataclasses import dataclass
 from datetime import datetime
 
 AGY = "agy"
+THINKPAD_SSH_HOST = "johnsthinkpad"
+THINKPAD_AGY_BIN = r"C:\Users\billp\AppData\Local\agy\bin\agy.exe"
+THINKPAD_USAGE_CACHE_PATH = r"C:\Users\billp\.content-machine\agy-usage-cache.json"
+REMOTE_CACHE_MAX_AGE_SECONDS = 15 * 60
 PRATT_SOLUTIONS_SSH_HOST = "pratt-solutions"
 PRATT_SOLUTIONS_AGY_BIN = r"C:\Users\johnp\AppData\Local\agy\bin\agy.exe"
 LAPTOP_SSH_HOST = "laptop-klgspq8b"
@@ -40,6 +45,7 @@ class GeminiSlot:
     boxes: str
     ssh_host: str | None = None
     remote_agy_bin: str = PRATT_SOLUTIONS_AGY_BIN
+    remote_cache_path: str | None = None
     paused_reason: str | None = None
 
     @property
@@ -51,7 +57,7 @@ PRIMARY_GEMINI_SLOT = GeminiSlot(
     key="gemini",
     slot=1,
     email="billpratt99@gmail.com",
-    boxes="Mac, ThinkPad",
+    boxes="Mac",
 )
 
 DEFAULT_GEMINI_SLOTS: tuple[GeminiSlot, ...] = (
@@ -60,15 +66,16 @@ DEFAULT_GEMINI_SLOTS: tuple[GeminiSlot, ...] = (
         key="gemini-2",
         slot=2,
         email="johnpratt439@gmail.com",
-        boxes="Pratt Solutions",
-        ssh_host=PRATT_SOLUTIONS_SSH_HOST,
-        remote_agy_bin=PRATT_SOLUTIONS_AGY_BIN,
+        boxes="ThinkPad",
+        ssh_host=THINKPAD_SSH_HOST,
+        remote_agy_bin=THINKPAD_AGY_BIN,
+        remote_cache_path=THINKPAD_USAGE_CACHE_PATH,
     ),
     GeminiSlot(
         key="gemini-3",
         slot=3,
         email="xxth3xb1llyxx@gmail.com",
-        boxes="Laptop-KLGSPQ8B · Appeal Pending",
+        boxes="Laptop",
         ssh_host=LAPTOP_SSH_HOST,
         remote_agy_bin=LAPTOP_AGY_BIN,
         paused_reason="Appeal pending — not polled",
@@ -117,12 +124,55 @@ def read_usage(agy_bin: str = AGY, run=subprocess.run) -> dict:
     return _parse_json_envelope(done.stdout, done.stderr, done.returncode, context="agy usage")
 
 
+def _read_remote_cache(
+    ssh_host: str,
+    cache_path: str,
+    run=subprocess.run,
+    *,
+    max_age: float = REMOTE_CACHE_MAX_AGE_SECONDS,
+) -> dict | None:
+    """Read a native interactive-session usage snapshot cached on a Windows host (where OpenSSH Session 0
+    cannot access Windows Credential Manager)."""
+    command = [
+        "ssh",
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=8",
+        ssh_host,
+        "cmd",
+        "/c",
+        "type",
+        cache_path,
+    ]
+    try:
+        done = run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    try:
+        data = json.loads((done.stdout or "").strip())
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    ts = data.get("ts")
+    if isinstance(ts, (int, float)) and time.time() - float(ts) > max_age:
+        return None
+    return data
+
+
 def read_remote_usage(
     ssh_host: str,
     agy_bin: str = PRATT_SOLUTIONS_AGY_BIN,
     run=subprocess.run,
+    *,
+    cache_path: str | None = None,
 ) -> dict:
     """Read native `agy usage --json` on a remote box over SSH (uses that box's own native login)."""
+    if cache_path:
+        cached = _read_remote_cache(ssh_host, cache_path, run=run)
+        if cached and isinstance(cached.get("usage"), dict):
+            return cached["usage"]
     command = [
         "ssh",
         "-o", "BatchMode=yes",
@@ -136,7 +186,14 @@ def read_remote_usage(
         done = run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=TIMEOUT_SECONDS)
     except (OSError, subprocess.SubprocessError) as exc:
         raise GeminiUsageError(f"SSH to {ssh_host} failed: {exc}") from exc
-    return _parse_json_envelope(done.stdout, done.stderr, done.returncode, context=f"{ssh_host} agy usage")
+    try:
+        return _parse_json_envelope(done.stdout, done.stderr, done.returncode, context=f"{ssh_host} agy usage")
+    except GeminiUsageError:
+        if ssh_host == THINKPAD_SSH_HOST and not cache_path:
+            cached = _read_remote_cache(ssh_host, THINKPAD_USAGE_CACHE_PATH, run=run)
+            if cached and isinstance(cached.get("usage"), dict):
+                return cached["usage"]
+        raise
 
 
 def buckets(envelope: dict) -> list[dict]:
@@ -201,8 +258,15 @@ def read_remote_credits(
     ssh_host: str,
     agy_bin: str = PRATT_SOLUTIONS_AGY_BIN,
     run=subprocess.run,
+    *,
+    cache_path: str | None = None,
 ) -> int | None:
     """Read live Google One AI Credits remaining on a remote box over SSH (0 tokens)."""
+    if cache_path:
+        cached = _read_remote_cache(ssh_host, cache_path, run=run)
+        if cached is not None:
+            val = cached.get("credits")
+            return int(val) if isinstance(val, (int, float)) else None
     command = [
         "ssh",
         "-o", "BatchMode=yes",
@@ -225,6 +289,10 @@ def read_remote_credits(
         val = ((envelope.get("command") or {}).get("data") or {}).get("remaining_credits")
         return int(val) if isinstance(val, (int, float)) else None
     except (GeminiUsageError, ValueError, TypeError):
+        if ssh_host == THINKPAD_SSH_HOST and not cache_path:
+            cached = _read_remote_cache(ssh_host, THINKPAD_USAGE_CACHE_PATH, run=run)
+            if cached is not None and isinstance(cached.get("credits"), (int, float)):
+                return int(cached["credits"])
         return None
 
 
@@ -240,9 +308,11 @@ def read_remote_limits(
     ssh_host: str,
     agy_bin: str = PRATT_SOLUTIONS_AGY_BIN,
     run=subprocess.run,
+    *,
+    cache_path: str | None = None,
 ) -> list[dict]:
     """Remote box's Gemini windows via SSH."""
-    windows = limit_windows(buckets(read_remote_usage(ssh_host, agy_bin, run)))
+    windows = limit_windows(buckets(read_remote_usage(ssh_host, agy_bin, run, cache_path=cache_path)))
     if not windows:
         raise GeminiUsageError(f"{ssh_host} agy usage listed no Gemini limits")
     return windows

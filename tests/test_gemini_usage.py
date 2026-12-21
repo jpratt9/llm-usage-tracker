@@ -74,9 +74,9 @@ def test_remote_gemini_reads_pratt_solutions_over_ssh_without_spoofing():
         "xxth3xb1llyxx@gmail.com",
     ]
     assert [s.boxes for s in DEFAULT_GEMINI_SLOTS] == [
-        "Mac, ThinkPad",
-        "Pratt Solutions",
-        "Laptop-KLGSPQ8B · Appeal Pending",
+        "Mac",
+        "ThinkPad",
+        "Laptop",
     ]
 
 
@@ -142,3 +142,27 @@ def test_read_credits_and_remote_credits_parse_remaining_credits():
     assert read_remote_credits(PRATT_SOLUTIONS_SSH_HOST, PRATT_SOLUTIONS_AGY_BIN, fake_run) == 500
     assert seen[1][:6] == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", PRATT_SOLUTIONS_SSH_HOST]
     assert read_credits("agy", answered("not signed in", returncode=1)) is None
+
+
+def test_remote_usage_and_credits_read_windows_interactive_cache_when_configured():
+    import time
+    from gemini_usage import THINKPAD_AGY_BIN, THINKPAD_SSH_HOST, THINKPAD_USAGE_CACHE_PATH
+
+    snapshot = json.dumps({"ts": time.time(), "usage": ENVELOPE, "credits": 42})
+    seen = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, snapshot, "")
+
+    windows = read_remote_limits(
+        THINKPAD_SSH_HOST, THINKPAD_AGY_BIN, run=fake_run, cache_path=THINKPAD_USAGE_CACHE_PATH
+    )
+    assert [w["used"] for w in windows] == [2.0, 41.0]
+    assert seen[0] == [
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+        THINKPAD_SSH_HOST, "cmd", "/c", "type", THINKPAD_USAGE_CACHE_PATH,
+    ]
+    assert read_remote_credits(
+        THINKPAD_SSH_HOST, THINKPAD_AGY_BIN, fake_run, cache_path=THINKPAD_USAGE_CACHE_PATH
+    ) == 42

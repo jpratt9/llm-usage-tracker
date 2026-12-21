@@ -40,9 +40,10 @@ from pathlib import Path
 from typing import Callable
 
 from AppKit import (NSApplication, NSApplicationActivationPolicyAccessory, NSBezierPath, NSColor,
-                    NSControlStateValueOn, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSImage,
-                    NSInsetRect, NSMakePoint, NSMenu, NSMenuItem, NSMidX, NSMidY, NSStatusBar,
-                    NSVariableStatusItemLength, NSWidth)
+                    NSControlStateValueOn, NSFont, NSFontAttributeName, NSFontWeightMedium, NSFontWeightSemibold,
+                    NSForegroundColorAttributeName, NSImage, NSImageView, NSInsetRect, NSLineBreakByTruncatingTail,
+                    NSMakePoint, NSMakeRect, NSMenu, NSMenuItem, NSMidX, NSMidY, NSStatusBar, NSTextAlignmentLeft,
+                    NSTextAlignmentRight, NSTextField, NSVariableStatusItemLength, NSView, NSWidth)
 from Foundation import NSAttributedString, NSObject
 from PyObjCTools import AppHelper
 
@@ -66,6 +67,9 @@ POLL_SECONDS = 30
 # Points. The menu bar's own icons are about this big, and a menu row's a little smaller.
 ICON_SIZE = 18
 ROW_ICON_SIZE = 14
+# Fixed menu width in points: tight enough for zero wasted right margin, wide enough for aligned 2-column metrics.
+MENU_WIDTH = 320.0
+RIGHT_PAD = 12.0
 # A row's characters before it's cut short with its whole text as a tooltip, so one long error can't widen the menu
 MAX_ROW = 80
 
@@ -130,11 +134,15 @@ class ExtraAccounts:
         gemini_slots: Callable[[], list[gemini_usage.GeminiSlot]] = gemini_usage.extra_gemini_slots,
         read_codex: Callable[[Path], list[dict]] = codex_usage.read_limits,
         read_remote_gemini: Callable[[gemini_usage.GeminiSlot], list[dict]] = (
-            lambda slot: gemini_usage.read_remote_limits(slot.ssh_host, slot.remote_agy_bin)
+            lambda slot: gemini_usage.read_remote_limits(
+                slot.ssh_host, slot.remote_agy_bin, cache_path=slot.remote_cache_path
+            )
         ),
         read_primary_credits: Callable[[], int | None] = gemini_usage.read_credits,
         read_remote_credits: Callable[[gemini_usage.GeminiSlot], int | None] = (
-            lambda slot: gemini_usage.read_remote_credits(slot.ssh_host, slot.remote_agy_bin)
+            lambda slot: gemini_usage.read_remote_credits(
+                slot.ssh_host, slot.remote_agy_bin, cache_path=slot.remote_cache_path
+            )
         ),
         ttl_seconds: float = 300.0,
     ) -> None:
@@ -380,6 +388,160 @@ def pie(filled: float | None, size: float) -> NSImage:
     return image
 
 
+def _label(text: str, frame: tuple[float, float, float, float], font, color,
+           align=NSTextAlignmentLeft) -> NSTextField:
+    field = NSTextField.labelWithString_(text)
+    field.setFrame_(NSMakeRect(*frame))
+    field.setFont_(font)
+    field.setTextColor_(color)
+    field.setAlignment_(align)
+    field.setLineBreakMode_(NSLineBreakByTruncatingTail)
+    return field
+
+
+def _split_header(title: str) -> tuple[str, str, str]:
+    """Split 'Gemini 1 · billpratt99@gmail.com (Mac)' -> ('Gemini 1', 'billpratt99@gmail.com', 'Mac')."""
+    badge = ""
+    rest = title.strip()
+    if rest.endswith(")") and " (" in rest:
+        head, tail = rest.rsplit(" (", 1)
+        badge = tail[:-1].strip()
+        rest = head.strip()
+    if " · " in rest:
+        primary, subtitle = rest.split(" · ", 1)
+        return primary.strip(), subtitle.strip(), badge
+    return rest, "", badge
+
+
+def _value_color(used_pct: float | None):
+    if used_pct is not None:
+        if used_pct >= 100.0:
+            return NSColor.systemRedColor()
+        if used_pct >= 85.0:
+            return NSColor.systemOrangeColor()
+    return NSColor.labelColor()
+
+
+def _header_view(title: str, icon: NSImage, *, active: bool = False, top_gap: float = 0.0) -> NSView:
+    height = 23.0 + top_gap
+    view = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, MENU_WIDTH, height))
+    y = 3.0
+    if active:
+        view.addSubview_(_label(
+            "✓", (9.0, y + 0.5, 13.0, 16.0),
+            NSFont.systemFontOfSize_weight_(11.5, NSFontWeightSemibold),
+            NSColor.labelColor(),
+        ))
+    iv = NSImageView.alloc().initWithFrame_(NSMakeRect(24.0, y + 1.5, ROW_ICON_SIZE, ROW_ICON_SIZE))
+    iv.setImage_(icon)
+    view.addSubview_(iv)
+
+    primary, subtitle, badge = _split_header(title)
+    badge_w = 0.0
+    if badge:
+        badge_font = NSFont.systemFontOfSize_(11.0)
+        measured = NSAttributedString.alloc().initWithString_attributes_(
+            badge, {NSFontAttributeName: badge_font}
+        ).size().width
+        badge_w = min(72.0, measured + 4.0)
+        view.addSubview_(_label(
+            badge, (MENU_WIDTH - RIGHT_PAD - badge_w, y + 1.0, badge_w, 15.0),
+            badge_font, NSColor.secondaryLabelColor(), align=NSTextAlignmentRight,
+        ))
+
+    text_right = MENU_WIDTH - RIGHT_PAD - (badge_w + 6.0 if badge else 0.0)
+    primary_font = NSFont.systemFontOfSize_weight_(13.0, NSFontWeightSemibold)
+    sub_font = NSFont.systemFontOfSize_(11.5)
+    attr = NSAttributedString.alloc().initWithString_attributes_(
+        primary, {NSFontAttributeName: primary_font, NSForegroundColorAttributeName: NSColor.labelColor()}
+    )
+    if subtitle:
+        from Foundation import NSMutableAttributedString
+        joined = NSMutableAttributedString.alloc().initWithAttributedString_(attr)
+        joined.appendAttributedString_(NSAttributedString.alloc().initWithString_attributes_(
+            f"  {subtitle}",
+            {NSFontAttributeName: sub_font, NSForegroundColorAttributeName: NSColor.secondaryLabelColor()},
+        ))
+        attr = joined
+    field = NSTextField.labelWithString_("")
+    field.setFrame_(NSMakeRect(44.0, y, max(40.0, text_right - 44.0), 17.0))
+    field.setAttributedStringValue_(attr)
+    field.setLineBreakMode_(NSLineBreakByTruncatingTail)
+    view.addSubview_(field)
+    return view
+
+
+def _metric_view(label: str, value: str, meta: str = "", *, used_pct: float | None = None) -> NSView:
+    height = 19.0
+    view = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, MENU_WIDTH, height))
+    y = 2.0
+    view.addSubview_(_label(
+        label, (44.0, y, 56.0, 15.0),
+        NSFont.systemFontOfSize_(12.0),
+        NSColor.secondaryLabelColor(),
+    ))
+    meta_w = 114.0 if meta else 0.0
+    val_w = (MENU_WIDTH - RIGHT_PAD - meta_w - (6.0 if meta else 0.0)) - 102.0
+    view.addSubview_(_label(
+        value, (102.0, y, max(60.0, val_w), 15.0),
+        NSFont.monospacedDigitSystemFontOfSize_weight_(12.0, NSFontWeightMedium),
+        _value_color(used_pct),
+    ))
+    if meta:
+        view.addSubview_(_label(
+            meta, (MENU_WIDTH - RIGHT_PAD - meta_w, y + 0.5, meta_w, 14.0),
+            NSFont.systemFontOfSize_(11.0),
+            NSColor.secondaryLabelColor(),
+            align=NSTextAlignmentRight,
+        ))
+    return view
+
+
+def _note_view(text: str, *, level: int = 1) -> NSView:
+    height = 19.0
+    view = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, MENU_WIDTH, height))
+    x = 44.0 if level > 0 else 14.0
+    view.addSubview_(_label(
+        text, (x, 2.0, MENU_WIDTH - RIGHT_PAD - x, 15.0),
+        NSFont.systemFontOfSize_(11.5),
+        NSColor.secondaryLabelColor(),
+    ))
+    return view
+
+
+def _attach_view(item: NSMenuItem, view: NSView) -> NSMenuItem:
+    # AppKit still measures item.title()/attributedTitle() when sizing NSMenu even with setView_(),
+    # which widened the menu past MENU_WIDTH (and pushed the submenu '>' caret right) whenever a
+    # long error note_row was present. Keep item.title() intact for tests, but shrink its hidden
+    # attributedTitle so only the custom NSView determines menu width.
+    if item.title():
+        item.setAttributedTitle_(NSAttributedString.alloc().initWithString_attributes_(
+            item.title(), {NSFontAttributeName: NSFont.systemFontOfSize_(0.1)}
+        ))
+    item.setView_(view)
+    return item
+
+
+def header_row(title: str, icon: NSImage, *, active: bool = False, top_gap: float = 0.0) -> NSMenuItem:
+    item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, None, "")
+    item.setImage_(icon)
+    if active:
+        item.setState_(NSControlStateValueOn)
+    return _attach_view(item, _header_view(title, icon, active=active, top_gap=top_gap))
+
+
+def metric_row(label: str, value: str, meta: str = "", *, used_pct: float | None = None) -> NSMenuItem:
+    plain = f"{label} {value}" + (f" ({meta})" if meta else "")
+    item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(plain, None, "")
+    item.setIndentationLevel_(1)
+    return _attach_view(item, _metric_view(label, value, meta, used_pct=used_pct))
+
+
+def note_row(title: str, *, level: int = 1) -> NSMenuItem:
+    item = row(title, level=level, enabled=False)
+    return _attach_view(item, _note_view(item.title(), level=level))
+
+
 def row(title: str, level: int = 0, enabled: bool = True) -> NSMenuItem:
     """A menu row to read, not choose. One that isn't enabled is greyed: a
     reason, where numbers should have been. One longer than MAX_ROW (a long
@@ -445,22 +607,25 @@ def fish_share(account: dict) -> float | None:
     return None if used is None else min(max(used, 0.0), 100.0) / 100.0
 
 
-def fish_lines(account: dict) -> list[str]:
-    """Single compact quota line for one Fish Audio account: API credit balance and monthly package credits."""
-    parts: list[str] = []
+def fish_metrics(account: dict) -> list[tuple[str, str, str, float | None]]:
+    """Structured (label, value, right_meta, used_pct) rows for one Fish Audio account."""
+    out: list[tuple[str, str, str, float | None]] = []
     avail = account.get("available_credit")
     top_up = account.get("cumulative_top_up")
     if avail is not None:
-        if top_up and top_up > 0:
-            parts.append(f"API ${avail:.2f}/{_compact_dollars(top_up)}")
-        else:
-            parts.append(f"API ${avail:.2f}")
+        val = f"${avail:.2f} / {_compact_dollars(top_up)}" if (top_up and top_up > 0) else f"${avail:.2f}"
+        out.append(("API", val, "", None))
     bal, total = account.get("package_balance"), account.get("package_total")
     if bal is not None and total:
         plan = (account.get("package_type") or "Plan").capitalize()
-        resets = f" ({clock(account['resets_at'])})" if account.get("resets_at") is not None else ""
-        parts.append(f"{plan} {_compact_count(int(bal))}/{_compact_count(int(total))}{resets}")
-    return [" · ".join(parts)] if parts else []
+        resets = clock(account["resets_at"]) if account.get("resets_at") is not None else ""
+        pct = 100.0 * (1.0 - float(bal) / float(total)) if total > 0 else None
+        out.append((plan, f"{_compact_count(int(bal))} / {_compact_count(int(total))}", resets, pct))
+    return out
+
+
+def fish_lines(account: dict) -> list[str]:
+    return [f"{lbl} {val}" + (f" ({meta})" if meta else "") for lbl, val, meta, _ in fish_metrics(account)]
 
 
 def flow_share(account: dict) -> float | None:
@@ -469,27 +634,36 @@ def flow_share(account: dict) -> float | None:
     return None if used is None else min(max(float(used), 0.0), 100.0) / 100.0
 
 
-def flow_lines(account: dict) -> list[str]:
-    """Ultra-compact Google Flow quota snippet for nesting under its Gemini login."""
+def flow_metric(account: dict) -> tuple[str, str, str, float | None] | None:
+    """Structured (label, value, right_meta, used_pct) row for one Google Flow account."""
     credits_used = account.get("credits_used")
     limit = account.get("monthly_limit")
     if credits_used is None or limit is None:
-        return []
+        return None
     meta: list[str] = []
+    pct_val: float | None = None
     if limit > 0:
         pct = account.get("used")
         if isinstance(pct, (int, float)):
+            pct_val = float(pct)
             meta.append(f"{pct:.0f}%")
-        head = f"Flow {_compact_count(int(credits_used))}/{_compact_count(int(limit))}"
+        val = f"{_compact_count(int(credits_used))} / {_compact_count(int(limit))}"
     else:
-        head = f"Flow {_compact_count(int(credits_used))}"
+        val = _compact_count(int(credits_used))
     videos = int(account.get("videos") or 0)
     if videos > 0:
         meta.append(f"{videos:,}v")
     if account.get("resets_at") is not None:
         meta.append(clock(account["resets_at"]))
-    suffix = f" ({', '.join(meta)})" if meta else ""
-    return [f"{head}{suffix}"]
+    return ("Flow", val, " · ".join(meta), pct_val)
+
+
+def flow_lines(account: dict) -> list[str]:
+    m = flow_metric(account)
+    if m is None:
+        return []
+    lbl, val, meta, _ = m
+    return [f"{lbl} {val}" + (f" ({meta})" if meta else "")]
 
 
 def _engine_group(engine: str) -> str:
@@ -522,61 +696,79 @@ def _flow_for_gemini(engine: str, usage: dict, flow: list[dict] | None) -> dict 
 def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None, images: dict | None = None,
          gemini_images: dict | None = None, fish: list[dict] | None = None,
          flow: list[dict] | None = None) -> NSMenu:
-    """Build a compact menu grouped by provider (Codex | Gemini+Flow | Fish Audio), merging windows and
-    secondary metrics onto 1-2 lines per account."""
+    """Build a fixed-width, 2-column scannable menu grouped by provider (Codex | Gemini+Flow | Fish Audio)."""
     menu.removeAllItems()
     if report is None:
-        menu.addItem_(row("Couldn't read the usage windows: menubar.log says why", enabled=False))
+        menu.addItem_(note_row("Couldn't read the usage windows: menubar.log says why", level=0))
         return menu
     active = active_engine(report)
     if active is None:
-        menu.addItem_(row("Every CLI's usage is spent: the next pass waits", enabled=False))
+        menu.addItem_(note_row("Every CLI's usage is spent: the next pass waits", level=0))
         menu.addItem_(NSMenuItem.separatorItem())
     prev_group: str | None = None
     for engine, usage in engines(report):
         group = _engine_group(engine)
-        if prev_group is not None and group != prev_group:
+        same_group = prev_group == group
+        if prev_group is not None and not same_group:
             menu.addItem_(NSMenuItem.separatorItem())
         prev_group = group
 
-        name = row(engine_name(engine, usage))
-        name.setImage_(pie(share(usage), ROW_ICON_SIZE))
-        if engine == active:
-            name.setState_(NSControlStateValueOn)
-        menu.addItem_(name)
+        menu.addItem_(header_row(
+            engine_name(engine, usage),
+            pie(share(usage), ROW_ICON_SIZE),
+            active=(engine == active),
+            top_gap=5.0 if same_group else 0.0,
+        ))
 
-        primary_parts = [window_line(window) for window in usage["windows"]]
+        for window in usage["windows"]:
+            resets = clock(window["resets_at"]) if window["resets_at"] is not None else ""
+            menu.addItem_(metric_row(window["label"], f"{window['used']:.0f}%", resets, used_pct=float(window["used"])))
+
         if usage.get("ai_credits") is not None:
-            primary_parts.append(f"Credits {int(usage['ai_credits']):,}")
+            menu.addItem_(metric_row("Credits", f"{int(usage['ai_credits']):,}"))
+
         if images is not None and usage.get("folder") in images:
-            primary_parts.append(images_line(images[usage["folder"]]))
-        if primary_parts:
-            menu.addItem_(row(" · ".join(primary_parts), level=1))
+            im = images[usage["folder"]]
+            menu.addItem_(metric_row(
+                "Images",
+                f"{im['count']:,} / {im['limit']:,}",
+                clock(im["resets_at"]),
+                used_pct=float(im.get("used") or 0.0),
+            ))
 
         if usage["error"]:
-            menu.addItem_(row(why(usage), level=1, enabled=False))
+            menu.addItem_(note_row(why(usage), level=1))
 
-        secondary_parts: list[str] = []
         if engine == GEMINI and gemini_images is not None:
-            secondary_parts.append(agy_images_line(gemini_images))
+            frees = f"5h · {clock(gemini_images['frees_at'])}" if gemini_images["frees_at"] is not None else "5h"
+            menu.addItem_(metric_row(
+                "Images",
+                f"{gemini_images['count']:,} / {gemini_images['limit']:,}",
+                frees,
+                used_pct=float(gemini_images.get("used") or 0.0),
+            ))
+
         flow_acc = _flow_for_gemini(engine, usage, flow)
         if flow_acc is not None:
-            secondary_parts.extend(flow_lines(flow_acc))
-        if secondary_parts:
-            menu.addItem_(row(" · ".join(secondary_parts), level=1))
-        if flow_acc is not None and flow_acc.get("error"):
-            menu.addItem_(row(f"Flow: {why(flow_acc)}", level=1, enabled=False))
+            fm = flow_metric(flow_acc)
+            if fm is not None:
+                lbl, val, meta, pct_val = fm
+                menu.addItem_(metric_row(lbl, val, meta, used_pct=pct_val))
+            if flow_acc.get("error"):
+                menu.addItem_(note_row(f"Flow: {why(flow_acc)}", level=1))
 
     if fish:
         menu.addItem_(NSMenuItem.separatorItem())
-    for account in fish or []:
-        head = row(account["name"])
-        head.setImage_(pie(fish_share(account), ROW_ICON_SIZE))
-        menu.addItem_(head)
-        for line in fish_lines(account):
-            menu.addItem_(row(line, level=1))
+    for idx, account in enumerate(fish or []):
+        menu.addItem_(header_row(
+            account["name"],
+            pie(fish_share(account), ROW_ICON_SIZE),
+            top_gap=5.0 if idx > 0 else 0.0,
+        ))
+        for lbl, val, meta, pct_val in fish_metrics(account):
+            menu.addItem_(metric_row(lbl, val, meta, used_pct=pct_val))
         if account.get("error"):
-            menu.addItem_(row(why(account), level=1, enabled=False))
+            menu.addItem_(note_row(why(account), level=1))
     menu.addItem_(NSMenuItem.separatorItem())
     menu.addItem_(choices(report, shown, target))
     return menu

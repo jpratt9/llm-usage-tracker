@@ -119,5 +119,5 @@ def test_flow_usage_aggregates_across_hosts_and_renders_in_menubar(tmp_path: Pat
     ]
     rendered = [title for title, _, _ in rows(menubar.fill(NSMenu.alloc().init(), report, flow=accounts))]
     assert not any(line.startswith("Flow 1") or line.startswith("Flow 2") or line.startswith("Flow 3") for line in rendered)
-    assert any("Flow 5,250/25k (21%, 210v," in line for line in rendered)
-    assert sum(1 for line in rendered if "Flow 0/25k (0%," in line) == 2
+    assert any("Flow 5,250 / 25k (21% · 210v ·" in line for line in rendered)
+    assert sum(1 for line in rendered if "Flow 0 / 25k (0% ·" in line) == 2

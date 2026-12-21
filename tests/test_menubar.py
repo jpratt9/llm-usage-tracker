@@ -115,7 +115,7 @@ def test_the_menu_lists_every_cli_with_its_windows_as_the_share_used_ticking_the
         ("Codex", True, False),
         (f"  Weekly 60% ({clock(codex['windows'][0]['resets_at'])})", False, False),
         ("", False, True),
-        ("Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)", False, False),
+        ("Gemini 1 · billpratt99@gmail.com (Mac)", False, False),
         ("  agy isn't signed in", False, True),
         ("", False, True),
         ("Show in the menu bar", False, False),
@@ -149,24 +149,29 @@ def test_secondary_codex_and_remote_gemini_slots_show_email_and_boxes(tmp_path):
         read_remote_credits=lambda _s: 250,
     )
     codex_extra, gemini_extra = extra.read()
-    # Slot 2 (pratt-solutions) is polled; Slot 3 (appeal pending) is NEVER polled!
+    # Slot 2 (johnsthinkpad) is polled; Slot 3 (appeal pending) is NEVER polled!
     assert polled_slots == ["gemini-2"]
     report = {**answer(), "gemini": {**answer()["gemini"], "ai_credits": extra.primary_credits()}, "codex_extra": codex_extra, "gemini_extra": gemini_extra}
     menu = fill(NSMenu.alloc().init(), report, shown="gemini-2")
     titles = [title for title, _, _ in rows(menu)]
     assert "Codex" in titles and "Codex 2" in titles
-    assert "Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)" in titles
+    assert "Gemini 1 · billpratt99@gmail.com (Mac)" in titles
     assert any("Credits 500" in t for t in titles)
-    assert "Gemini 2 · johnpratt439@gmail.com (Pratt Solutions)" in titles
+    assert "Gemini 2 · johnpratt439@gmail.com (ThinkPad)" in titles
     assert any("Credits 250" in t for t in titles)
-    assert "Gemini 3 · xxth3xb1llyxx@gmail.com (Laptop-KLGSPQ8B · Appeal Pending)" in titles
+    assert "Gemini 3 · xxth3xb1llyxx@gmail.com (Laptop)" in titles
     assert "  Appeal pending — not polled" in titles
     assert (
         titles.index("Codex")
         < titles.index("Codex 2")
-        < titles.index("Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)")
-        < titles.index("Gemini 2 · johnpratt439@gmail.com (Pratt Solutions)")
-        < titles.index("Gemini 3 · xxth3xb1llyxx@gmail.com (Laptop-KLGSPQ8B · Appeal Pending)")
+        < titles.index("Gemini 1 · billpratt99@gmail.com (Mac)")
+        < titles.index("Gemini 2 · johnpratt439@gmail.com (ThinkPad)")
+        < titles.index("Gemini 3 · xxth3xb1llyxx@gmail.com (Laptop)")
+    )
+    assert all(
+        item.view().frame().size.width == menubar.MENU_WIDTH
+        for item in menu.itemArray()
+        if item.view() is not None
     )
     assert icon_share(report, shown="codex-2") == pytest.approx(0.17)
     assert icon_share(report, shown="gemini-2") == pytest.approx(0.0)
@@ -177,7 +182,7 @@ def test_every_cli_in_the_menu_has_a_pie_of_its_own():
     names = [item for item in menu.itemArray()
              if item.indentationLevel() == 0 and item.isEnabled() and not item.isSeparatorItem() and not item.hasSubmenu()]
 
-    assert [item.title() for item in names] == ["Codex", "Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)"]
+    assert [item.title() for item in names] == ["Codex", "Gemini 1 · billpratt99@gmail.com (Mac)"]
     assert all(item.image() is not None and item.image().isTemplate() for item in names)
 
 
@@ -234,7 +239,7 @@ def test_the_menu_shows_what_it_reads_itself_with_nothing_else_running(monkeypat
         ("Codex", True, False),
         ("  Session 12%", False, False),
         ("", False, True),
-        ("Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)", False, False),
+        ("Gemini 1 · billpratt99@gmail.com (Mac)", False, False),
         ("  Session 25%", False, False),
         ("", False, True),
         ("Show in the menu bar", False, False),
@@ -304,7 +309,7 @@ def test_show_in_the_menu_bar_offers_the_default_and_every_cli_ticking_the_one_s
     assert offered("codex") == [
         ("The CLI the next pass opens on", False),
         ("Codex", True),
-        ("Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)", False),
+        ("Gemini 1 · billpratt99@gmail.com (Mac)", False),
     ]
     assert [ticked for _, ticked in offered(AUTO)] == [True, False, False]
     assert [ticked for _, ticked in offered("claude")] == [True, False, False]
@@ -345,9 +350,9 @@ def test_the_days_codex_pictures_are_a_row_under_each_codex_login():
     images = {".codex-images": day, ".codex-images-2": {**day, "count": 7}}
     menu = rows(fill(NSMenu.alloc().init(), report, images=images))
     codex = menu.index(("Codex", True, False))
-    assert f"Images 44/1,600 ({clock(day['resets_at'])})" in menu[codex + 1][0]
+    assert any(f"Images 44 / 1,600 ({clock(day['resets_at'])})" in t for t, _, _ in menu[codex + 1 : codex + 4])
     second = menu.index(("Codex 2 · billpratt99@gmail.com", False, False))
-    assert f"Images 7/1,600 ({clock(day['resets_at'])})" in menu[second + 1][0]
+    assert any(f"Images 7 / 1,600 ({clock(day['resets_at'])})" in t for t, _, _ in menu[second + 1 : second + 4])
     assert ("Codex images", False, False) not in menu
     without = rows(fill(NSMenu.alloc().init(), answer()))
     assert all("Images" not in title for title, _, _ in without)
@@ -365,7 +370,8 @@ def test_fish_audio_accounts_show_api_credit_and_monthly_package_quota():
     ]
     menu = rows(fill(NSMenu.alloc().init(), answer(), fish=fish))
     i = menu.index(("Fish Audio", False, False))
-    assert menu[i + 1] == (f"  API $66.04/$100 · Plus 250k/250k ({clock(resets)})", False, False)
+    assert menu[i + 1] == ("  API $66.04 / $100", False, False)
+    assert menu[i + 2] == (f"  Plus 250k / 250k ({clock(resets)})", False, False)
     j = menu.index(("Fish Audio 2", False, False))
     assert menu[j + 1] == ("  Fish Audio API said 401", False, True)
 
@@ -378,7 +384,7 @@ def test_google_flow_quota_nests_under_its_matching_gemini_login():
         {"key": "gemini-2", "name": "Gemini 2 · johnpratt439@gmail.com (Pratt Solutions)",
          "email": "johnpratt439@gmail.com", "ok": True, "error": None, "checked_at": time.time(),
          "windows": [{"key": "five_hour", "label": "Session", "used": 10.0, "resets_at": None}], "back_at": None},
-        {"key": "gemini-3", "name": "Gemini 3 · xxth3xb1llyxx@gmail.com (Laptop-KLGSPQ8B · Appeal Pending)",
+        {"key": "gemini-3", "name": "Gemini 3 · xxth3xb1llyxx@gmail.com (Laptop)",
          "email": "xxth3xb1llyxx@gmail.com", "ok": False, "error": "Appeal pending — not polled", "checked_at": None,
          "windows": [], "back_at": None},
     ]
@@ -397,15 +403,15 @@ def test_google_flow_quota_nests_under_its_matching_gemini_login():
     titles = [title for title, _, _ in menu]
     assert not any(t.startswith("Flow 1") or t.startswith("Flow 2") or t.startswith("Flow 3") for t in titles)
 
-    g1 = titles.index("Gemini 1 · billpratt99@gmail.com (Mac, ThinkPad)")
-    assert f"  Flow 8,866/25k (36%, 582v, {clock(resets)})" in titles[g1 + 1 : g1 + 4]
+    g1 = titles.index("Gemini 1 · billpratt99@gmail.com (Mac)")
+    assert f"  Flow 8,866 / 25k (36% · 582v · {clock(resets)})" in titles[g1 + 1 : g1 + 4]
 
     g2 = titles.index("Gemini 2 · johnpratt439@gmail.com (Pratt Solutions)")
-    assert titles[g2 + 2] == f"  Flow 18/25k (0%, 1v, {clock(resets)})"
+    assert titles[g2 + 2] == f"  Flow 18 / 25k (0% · 1v · {clock(resets)})"
 
-    g3 = titles.index("Gemini 3 · xxth3xb1llyxx@gmail.com (Laptop-KLGSPQ8B · Appeal Pending)")
+    g3 = titles.index("Gemini 3 · xxth3xb1llyxx@gmail.com (Laptop)")
     assert titles[g3 + 1] == "  Appeal pending — not polled"
-    assert titles[g3 + 2] == f"  Flow 0/25k (0%, {clock(resets)})"
+    assert titles[g3 + 2] == f"  Flow 0 / 25k (0% · {clock(resets)})"
 
 
 def test_usage_bar_seeds_placeholder_item_so_menu_opens_immediately(tmp_path):
@@ -439,3 +445,39 @@ def test_a_long_row_is_cut_short_on_one_line_with_its_whole_text_as_the_tooltip(
     assert long.attributedTitle().string() == long.title()
     short = menubar.row("Weekly 100% (Mon 3:37 PM)", level=1, enabled=False)
     assert short.title() == "Weekly 100% (Mon 3:37 PM)" and short.toolTip() is None and not short.isEnabled()
+
+
+def test_menu_width_stays_pinned_to_menu_width_with_long_notes_and_submenu():
+    report = {
+        "engine": "codex",
+        "codex": {
+            "ok": True,
+            "error": None,
+            "name": "Codex · john@john-pratt.com",
+            "folder": ".codex-images",
+            "windows": [{"key": "seven_day", "label": "Weekly", "used": 10.0, "resets_at": 1797900000}],
+        },
+        "gemini": {
+            "ok": True,
+            "error": "SSH to johnsthinkpad timed out after 30s because load was very high on the farm box",
+            "checked_at": 1797777000,
+            "name": "Gemini 1 · billpratt99@gmail.com (Mac)",
+            "email": "billpratt99@gmail.com",
+            "windows": [{"key": "five_hour", "label": "Session", "used": 14.0, "resets_at": 1797780000}],
+        },
+    }
+    flow = [{
+        "key": "flow-1",
+        "email": "billpratt99@gmail.com",
+        "credits_used": 1208,
+        "monthly_limit": 25000,
+        "used": 5.0,
+        "videos": 63,
+        "resets_at": 1798700000,
+        "ok": True,
+        "checked_at": 1797777000,
+        "error": "johnsthinkpad timed out while reading flow credits from chrome profile",
+    }]
+    menu = NSMenu.alloc().init()
+    menubar.fill(menu, report, menubar.AUTO, None, None, None, None, flow)
+    assert menu.size().width == menubar.MENU_WIDTH
