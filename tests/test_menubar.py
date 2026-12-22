@@ -109,9 +109,15 @@ def test_there_is_nothing_to_fill_the_pie_with_while_usage_cant_be_read_or_a_rea
 
 def test_the_menu_lists_every_cli_with_its_windows_as_the_share_used_ticking_the_one_passes_open_on():
     report = answer()
+    claude = report["claude"]
     codex = report["codex"]
 
     assert rows(fill(NSMenu.alloc().init(), report)) == [
+        ("Claude", False, False),
+        ("  Session 0%", False, False),
+        (f"  Weekly 100% ({clock(claude['windows'][1]['resets_at'])})", False, False),
+        (f"  Last read {clock(claude['checked_at'])} and not refreshing: usage endpoint said 429", False, True),
+        ("", False, True),
         ("Codex", True, False),
         (f"  Weekly 60% ({clock(codex['windows'][0]['resets_at'])})", False, False),
         ("", False, True),
@@ -182,7 +188,7 @@ def test_every_cli_in_the_menu_has_a_pie_of_its_own():
     names = [item for item in menu.itemArray()
              if item.indentationLevel() == 0 and item.isEnabled() and not item.isSeparatorItem() and not item.hasSubmenu()]
 
-    assert [item.title() for item in names] == ["Codex", "Gemini 1 · billpratt99@gmail.com (Mac)"]
+    assert [item.title() for item in names] == ["Claude", "Codex", "Gemini 1 · billpratt99@gmail.com (Mac)"]
     assert all(item.image() is not None and item.image().isTemplate() for item in names)
 
 
@@ -191,7 +197,7 @@ def test_the_menu_says_the_next_pass_waits_and_ticks_nothing_while_every_cli_is_
 
     assert menu[:3] == [("Every CLI's usage is spent: the next pass waits", False, True),
                         ("", False, True),
-                        ("Codex", False, False)]
+                        ("Claude", False, False)]
     assert not any(ticked for _, ticked, _ in menu)
 
 
@@ -226,17 +232,23 @@ def test_the_pie_with_nothing_to_show_is_a_faint_ring_and_every_pie_takes_the_me
 
 def test_the_menu_shows_what_it_reads_itself_with_nothing_else_running(monkeypatch, tmp_path):
     monkeypatch.setattr(menubar.codex_usage, "CODEX_HOME", tmp_path / ".codex-images")  # signed in nowhere
-    claude_called = []
-    usage = Usage(read=lambda: claude_called.append(1) or {},
+    claude_json = tmp_path / ".claude.json"
+    claude_json.write_text('{"oauthAccount": {"emailAddress": "john@john-pratt.com"}}', encoding="utf-8")
+    monkeypatch.setattr(menubar, "claude_login_name", lambda base="Claude": menubar.claude_login_name.__wrapped__(base, claude_json) if hasattr(menubar.claude_login_name, "__wrapped__") else f"{base} · john@john-pratt.com")
+    usage = Usage(read=lambda: {"five_hour": {"utilization": 18.0, "resets_at": None},
+                                "seven_day": {"utilization": 42.0, "resets_at": None}},
                   read_codex=lambda: [{"key": "five_hour", "label": "Session", "span": "", "used": 12.0, "resets_at": None}],
                   read_gemini=lambda: [{"key": "five_hour", "label": "Session", "span": "", "used": 25.0, "resets_at": None}],
                   accounts=list)
     report = read_codex_gemini(usage)
 
-    assert not claude_called
-    assert icon_share(report) == pytest.approx(0.12)
+    assert icon_share(report) == pytest.approx(0.42)
     assert rows(fill(NSMenu.alloc().init(), report)) == [
-        ("Codex", True, False),
+        ("Claude · john@john-pratt.com", True, False),
+        ("  Session 18%", False, False),
+        ("  Weekly 42%", False, False),
+        ("", False, True),
+        ("Codex", False, False),
         ("  Session 12%", False, False),
         ("", False, True),
         ("Gemini 1 · billpratt99@gmail.com (Mac)", False, False),
@@ -298,7 +310,7 @@ def test_the_icon_can_show_any_one_cli_instead_of_the_one_the_next_pass_opens_on
 
 
 def test_a_cli_gone_from_the_answer_shows_as_the_default():
-    assert icon_share(answer(), "claude") == icon_share(answer(), AUTO) == pytest.approx(0.6)
+    assert icon_share(answer(), "claude2") == icon_share(answer(), AUTO) == pytest.approx(0.6)
 
 
 def test_show_in_the_menu_bar_offers_the_default_and_every_cli_ticking_the_one_shown():
@@ -308,11 +320,13 @@ def test_show_in_the_menu_bar_offers_the_default_and_every_cli_ticking_the_one_s
 
     assert offered("codex") == [
         ("The CLI the next pass opens on", False),
+        ("Claude", False),
         ("Codex", True),
         ("Gemini 1 · billpratt99@gmail.com (Mac)", False),
     ]
-    assert [ticked for _, ticked in offered(AUTO)] == [True, False, False]
-    assert [ticked for _, ticked in offered("claude")] == [True, False, False]
+    assert [ticked for _, ticked in offered(AUTO)] == [True, False, False, False]
+    assert [ticked for _, ticked in offered("claude")] == [False, True, False, False]
+    assert [ticked for _, ticked in offered("claude2")] == [True, False, False, False]
 
 
 def test_choosing_one_hands_it_to_the_menu_bar():
@@ -325,9 +339,10 @@ def test_choosing_one_hands_it_to_the_menu_bar():
     submenu = fill(NSMenu.alloc().init(), answer(), AUTO, picker).itemArray()[-1].submenu()
 
     submenu.performActionForItemAtIndex_(1)
+    submenu.performActionForItemAtIndex_(2)
     submenu.performActionForItemAtIndex_(0)
 
-    assert chosen == ["codex", AUTO]
+    assert chosen == ["claude", "codex", AUTO]
 
 
 def test_the_choice_is_kept_between_starts_and_is_the_default_until_one_is_made(tmp_path):

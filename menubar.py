@@ -53,7 +53,7 @@ import codex_usage
 import fish_usage
 import flow_usage
 import gemini_usage
-from usage import CODEX, GEMINI, SHARED, Usage
+from usage import CLAUDE, CODEX, GEMINI, SHARED, Usage
 
 HERE = Path(__file__).resolve().parent
 APP_NAME = "AI Usage Tracker"
@@ -83,6 +83,16 @@ def clock(at: float) -> str:
     return time.strftime("%a %-I:%M %p" if delta >= 24 * 60 * 60 else "%-I:%M %p", time.localtime(at))
 
 
+def claude_login_name(base: str = "Claude", claude_json: Path | None = None) -> str:
+    """'Claude · john@john-pratt.com' from ~/.claude.json, or plain 'Claude' if unreadable."""
+    path = claude_json if claude_json is not None else (Path.home() / ".claude.json")
+    try:
+        email = (json.loads(path.read_text(encoding="utf-8")).get("oauthAccount") or {}).get("emailAddress")
+    except (OSError, ValueError, AttributeError):
+        email = None
+    return f"{base} · {email}" if email else base
+
+
 def engine_name(engine: str, usage: dict | None = None) -> str:
     """How a CLI is named in the menu (including email + box for Gemini slots)."""
     if usage and usage.get("name"):
@@ -90,6 +100,8 @@ def engine_name(engine: str, usage: dict | None = None) -> str:
     slot = gemini_usage.SLOTS_BY_KEY.get(engine)
     if slot is not None:
         return slot.title
+    if engine == CLAUDE:
+        return "Claude"
     if engine == CODEX:
         return "Codex"
     if engine == GEMINI:
@@ -102,8 +114,8 @@ def engine_name(engine: str, usage: dict | None = None) -> str:
 
 
 def engines(report: dict) -> list[tuple[str, dict]]:
-    """Every tracked CLI with its usage, in menu order: Codex (+ Codex 2..), then Gemini (+ Gemini 2..)."""
-    found: list[tuple[str, dict | None]] = [(CODEX, report.get("codex"))]
+    """Every tracked CLI with its usage, in menu order: Claude, Codex (+ Codex 2..), then Gemini (+ Gemini 2..)."""
+    found: list[tuple[str, dict | None]] = [(CLAUDE, report.get("claude")), (CODEX, report.get("codex"))]
     for item in report.get("codex_extra") or []:
         found.append((item["key"], item))
     found.append((GEMINI, report.get("gemini")))
@@ -252,7 +264,8 @@ class ExtraAccounts:
 
 
 def read_codex_gemini(usage: Usage, extra: ExtraAccounts | None = None) -> dict:
-    """Read Codex and Gemini usage (including remote-box Gemini slots) without querying Claude."""
+    """Read Claude, Codex, and Gemini usage (including remote-box Gemini slots)."""
+    claude = {**usage.claude(), "name": claude_login_name(), "back_at": usage.back_at(CLAUDE)}
     codex = {**usage.codex(), "back_at": usage.back_at(CODEX), "folder": codex_usage.CODEX_HOME.name,
              "name": codex_usage.login_name("Codex", codex_usage.CODEX_HOME)}
     primary_slot = gemini_usage.PRIMARY_GEMINI_SLOT
@@ -263,11 +276,11 @@ def read_codex_gemini(usage: Usage, extra: ExtraAccounts | None = None) -> dict:
         "boxes": primary_slot.boxes,
         "back_at": usage.back_at(GEMINI),
     }
-    chain = (CODEX, GEMINI)
+    chain = (CLAUDE, CODEX, GEMINI)
     active = next((e for e in chain if usage.takes_passes(e)), None)
     if active is None:
         active = next((e for e in chain if usage.unreadable(e) and not usage.is_claude_out(e)), None)
-    report: dict = {"engine": active, "fallback_at": usage.fallback_at, "codex": codex, "gemini": gemini}
+    report: dict = {"engine": active, "fallback_at": usage.fallback_at, "claude": claude, "codex": codex, "gemini": gemini}
     if extra is not None:
         p_credits = extra.primary_credits()
         if p_credits is not None:
@@ -667,6 +680,8 @@ def flow_lines(account: dict) -> list[str]:
 
 
 def _engine_group(engine: str) -> str:
+    if engine == CLAUDE or engine.startswith("claude"):
+        return CLAUDE
     if engine == CODEX or engine.startswith("codex-"):
         return CODEX
     if engine == GEMINI or engine.startswith("gemini-"):
