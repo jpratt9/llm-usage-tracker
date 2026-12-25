@@ -50,6 +50,7 @@ from PyObjCTools import AppHelper
 import agy_images
 import codex_images
 import codex_usage
+import colab_usage
 import fish_usage
 import flow_usage
 import gemini_usage
@@ -256,7 +257,13 @@ class ExtraAccounts:
 
     def read(self) -> tuple[list[dict], list[dict]]:
         codex_list = [
-            self._read_one(key, name, home, self._read_codex, meta={"folder": home.name})
+            self._read_one(
+                key,
+                name,
+                home,
+                self._read_codex,
+                meta={"folder": home.name, "plan": codex_usage.account_plan(home)},
+            )
             for key, name, home in self._codex_homes()
         ]
         gemini_list = [self._read_gemini_slot(slot) for slot in self._gemini_slots()]
@@ -267,6 +274,7 @@ def read_codex_gemini(usage: Usage, extra: ExtraAccounts | None = None) -> dict:
     """Read Claude, Codex, and Gemini usage (including remote-box Gemini slots)."""
     claude = {**usage.claude(), "name": claude_login_name(), "back_at": usage.back_at(CLAUDE)}
     codex = {**usage.codex(), "back_at": usage.back_at(CODEX), "folder": codex_usage.CODEX_HOME.name,
+             "plan": codex_usage.account_plan(codex_usage.CODEX_HOME),
              "name": codex_usage.login_name("Codex", codex_usage.CODEX_HOME)}
     primary_slot = gemini_usage.PRIMARY_GEMINI_SLOT
     gemini = {
@@ -489,14 +497,14 @@ def _metric_view(label: str, value: str, meta: str = "", *, used_pct: float | No
     view = NSView.alloc().initWithFrame_(NSMakeRect(0, 0, MENU_WIDTH, height))
     y = 2.0
     view.addSubview_(_label(
-        label, (44.0, y, 56.0, 15.0),
+        label, (44.0, y, 58.0, 15.0),
         NSFont.systemFontOfSize_(12.0),
         NSColor.secondaryLabelColor(),
     ))
-    meta_w = 114.0 if meta else 0.0
-    val_w = (MENU_WIDTH - RIGHT_PAD - meta_w - (6.0 if meta else 0.0)) - 102.0
+    meta_w = 106.0 if meta else 0.0
+    val_w = (MENU_WIDTH - RIGHT_PAD - meta_w - (6.0 if meta else 0.0)) - 104.0
     view.addSubview_(_label(
-        value, (102.0, y, max(60.0, val_w), 15.0),
+        value, (104.0, y, max(60.0, val_w), 15.0),
         NSFont.monospacedDigitSystemFontOfSize_weight_(12.0, NSFontWeightMedium),
         _value_color(used_pct),
     ))
@@ -599,8 +607,33 @@ def codex_pictures(report: dict | None) -> dict[str, dict]:
     """fill's `images`: each Codex login's day's pictures by its folder (.codex-images-2), the ones counted on this
     Mac plus the ones on JohnsThinkpad (the report's codex_images_remote)."""
     remote = (report or {}).get("codex_images_remote") or {}
-    return {usage["folder"]: codex_images.today(account=usage["folder"], more=remote.get(usage["folder"], 0))
-            for _, usage in engines(report or {}) if usage.get("folder")}
+    return {
+        usage["folder"]: codex_images.today(
+            account=usage["folder"],
+            more=remote.get(usage["folder"], 0),
+            plan=usage.get("plan"),
+        )
+        for _, usage in engines(report or {}) if usage.get("folder")
+    }
+
+
+def codex_images_metric(usage: dict, im: dict) -> tuple[str, str, str, float | None]:
+    """Structured (label, value, meta, used_pct) for Codex's Images row.
+
+    OpenAI ties ChatGPT/Codex image generation to the same weekly quota as Codex text (not a separate
+    midnight pool), so when the weekly window is at 100%, images are capped at 0 left until that weekly
+    reset. Below 100%, shows today's drawn count against the account's plan estimate (6,400 for Pro 20x,
+    1,600 for Pro 5x) with 'shared w/ 7d'."""
+    win = session(usage)
+    cap_used = float(win["used"]) if win is not None else 0.0
+    cap_resets = clock(win["resets_at"]) if (win is not None and win.get("resets_at") is not None) else ""
+    count = int(im.get("count") or 0)
+    limit = int(im.get("limit") or codex_images.LIMIT)
+    if cap_used >= 100.0:
+        val = f"0 left ({count:,})" if count > 0 else "0 left"
+        return ("Images", val, cap_resets, 100.0)
+    img_used = float(im.get("used") or 0.0)
+    return ("Images", f"{count:,} / {limit:,}", "shared w/ 7d", max(cap_used, img_used))
 
 
 def images_line(images: dict) -> str:
@@ -708,9 +741,44 @@ def _flow_for_gemini(engine: str, usage: dict, flow: list[dict] | None) -> dict 
     return None
 
 
+def colab_metric(account: dict) -> tuple[str, str, str, float | None] | None:
+    """Structured (label, value, right_meta, used_pct) row for one Google Colab account."""
+    balance = account.get("balance")
+    if balance is None:
+        return None
+    val = f"{float(balance):,.0f} CU"
+    active = int(account.get("active_runtimes") or 0)
+    rate = float(account.get("rate_per_hr") or 0.0)
+    if active > 0:
+        gpu_word = "GPU" if active == 1 else "GPUs"
+        meta = f"{active} {gpu_word} · {rate:.1f}/hr" if rate > 0 else f"{active} {gpu_word}"
+    else:
+        meta = "idle"
+    return ("Colab", val, meta, None)
+
+
+def _colab_for_gemini(engine: str, usage: dict, colab: list[dict] | None) -> dict | None:
+    """Find the Google Colab account belonging to a Gemini slot (matched by email, then slot index)."""
+    if not colab or not (engine == GEMINI or engine.startswith("gemini-")):
+        return None
+    email = str(usage.get("email") or "").strip().lower()
+    if not email:
+        slot = gemini_usage.SLOTS_BY_KEY.get(engine)
+        email = slot.email.strip().lower() if slot is not None else ""
+    if email:
+        for account in colab:
+            if str(account.get("email") or "").strip().lower() == email:
+                return account
+    want_key = "colab-1" if engine == GEMINI else f"colab-{engine.removeprefix('gemini-')}"
+    for account in colab:
+        if account.get("key") == want_key:
+            return account
+    return None
+
+
 def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None, images: dict | None = None,
          gemini_images: dict | None = None, fish: list[dict] | None = None,
-         flow: list[dict] | None = None) -> NSMenu:
+         flow: list[dict] | None = None, colab: list[dict] | None = None) -> NSMenu:
     """Build a fixed-width, 2-column scannable menu grouped by provider (Codex | Gemini+Flow | Fish Audio)."""
     menu.removeAllItems()
     if report is None:
@@ -737,19 +805,15 @@ def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None, imag
 
         for window in usage["windows"]:
             resets = clock(window["resets_at"]) if window["resets_at"] is not None else ""
-            menu.addItem_(metric_row(window["label"], f"{window['used']:.0f}%", resets, used_pct=float(window["used"])))
+            label = "Text+Img" if (group == CODEX and window["label"] == "Weekly") else window["label"]
+            menu.addItem_(metric_row(label, f"{window['used']:.0f}%", resets, used_pct=float(window["used"])))
 
         if usage.get("ai_credits") is not None:
             menu.addItem_(metric_row("Credits", f"{int(usage['ai_credits']):,}"))
 
         if images is not None and usage.get("folder") in images:
-            im = images[usage["folder"]]
-            menu.addItem_(metric_row(
-                "Images",
-                f"{im['count']:,} / {im['limit']:,}",
-                clock(im["resets_at"]),
-                used_pct=float(im.get("used") or 0.0),
-            ))
+            lbl, val, meta, pct_val = codex_images_metric(usage, images[usage["folder"]])
+            menu.addItem_(metric_row(lbl, val, meta, used_pct=pct_val))
 
         if usage["error"]:
             menu.addItem_(note_row(why(usage), level=1))
@@ -771,6 +835,15 @@ def fill(menu: NSMenu, report: dict | None, shown: str = AUTO, target=None, imag
                 menu.addItem_(metric_row(lbl, val, meta, used_pct=pct_val))
             if flow_acc.get("error"):
                 menu.addItem_(note_row(f"Flow: {why(flow_acc)}", level=1))
+
+        colab_acc = _colab_for_gemini(engine, usage, colab)
+        if colab_acc is not None:
+            cm = colab_metric(colab_acc)
+            if cm is not None:
+                lbl, val, meta, pct_val = cm
+                menu.addItem_(metric_row(lbl, val, meta, used_pct=pct_val))
+            if colab_acc.get("error"):
+                menu.addItem_(note_row(f"Colab: {why(colab_acc)}", level=1))
 
     if fish:
         menu.addItem_(NSMenuItem.separatorItem())
@@ -817,26 +890,29 @@ class UsageBar:
         self.report: dict | None = None
         self.fish: list[dict] | None = None
         self.flow: list[dict] | None = None
+        self.colab: list[dict] | None = None
         self.picker = Picker.alloc().init()
         self.picker.chosen = self.choose
 
     def show(self, report: dict | None, fish: list[dict] | None = None,
-             flow: list[dict] | None = None) -> None:
+             flow: list[dict] | None = None, colab: list[dict] | None = None) -> None:
         self.report = report
         if fish is not None:
             self.fish = fish
         if flow is not None:
             self.flow = flow
+        if colab is not None:
+            self.colab = colab
         self.item.button().setImage_(pie(icon_share(report, self.shown), ICON_SIZE))
         fill(self.menu, report, self.shown, self.picker, codex_pictures(report), agy_images.window(),
-             self.fish, self.flow)
+             self.fish, self.flow, self.colab)
 
     def choose(self, shown: str) -> None:
         """"Show in the menu bar" was set to `shown`: kept for the next start
         and drawn now, not at the next reading."""
         self.shown = shown
         save_shown(shown, self.settings)
-        self.show(self.report, self.fish, self.flow)
+        self.show(self.report, self.fish, self.flow, self.colab)
 
 
 def pause(follow_up_at: float | None) -> float:
@@ -850,7 +926,8 @@ def pause(follow_up_at: float | None) -> float:
 def watch(read: Callable[[], dict], show: Callable[..., None],
           follow_up: Callable[[], float | None] = lambda: None,
           read_fish: Callable[[], list[dict]] | None = None,
-          read_flow: Callable[[], list[dict]] | None = None) -> None:
+          read_flow: Callable[[], list[dict]] | None = None,
+          read_colab: Callable[[], list[dict]] | None = None) -> None:
     """Reads usage every POLL_SECONDS for as long as the app runs, or sooner
     where `follow_up` names the hour a refusal said to come back, and hands
     each report to `show`, one reading at a time so slow ones never pile up. A
@@ -864,18 +941,22 @@ def watch(read: Callable[[], dict], show: Callable[..., None],
             return default
 
     while True:
-        if read_fish is None and read_flow is None:
+        if read_fish is None and read_flow is None and read_colab is None:
             report = _safe_call(read, None)
             show(report)
         else:
-            with ThreadPoolExecutor(max_workers=3) as pool:
+            with ThreadPoolExecutor(max_workers=4) as pool:
                 fut_report = pool.submit(_safe_call, read, None)
                 fut_fish = pool.submit(_safe_call, read_fish, None) if read_fish is not None else None
                 fut_flow = pool.submit(_safe_call, read_flow, None) if read_flow is not None else None
+                fut_colab = pool.submit(_safe_call, read_colab, None) if read_colab is not None else None
                 report = fut_report.result()
                 fish = fut_fish.result() if fut_fish is not None else None
                 flow = fut_flow.result() if fut_flow is not None else None
-            if read_flow is not None:
+                colab = fut_colab.result() if fut_colab is not None else None
+            if read_colab is not None:
+                show(report, fish, flow, colab)
+            elif read_flow is not None:
                 show(report, fish, flow)
             else:
                 show(report, fish)
@@ -890,10 +971,11 @@ def main() -> int:
     extra = ExtraAccounts()
     fish = fish_usage.FishUsage()
     flow = flow_usage.FlowUsage()
+    colab = colab_usage.ColabUsage()
     # The reading happens off the main thread, so a slow one never holds the
     # menu bar up, and each report is drawn back on it.
     threading.Thread(target=watch, args=(partial(read_codex_gemini, usage, extra), partial(AppHelper.callAfter, bar.show),
-                                         usage.follow_up_at, fish.read, flow.read),
+                                         usage.follow_up_at, fish.read, flow.read, colab.read),
                      daemon=True).start()
     # Ctrl+C quits one started by hand. A crash ends the process for launchd to
     # start again, rather than asking in a panel whether to carry on.
