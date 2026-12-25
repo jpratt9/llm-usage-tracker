@@ -4,7 +4,7 @@ Each Gemini account lives on its own machine with its own native Antigravity log
 (no multi-account token-file swapping or SSH_CONNECTION spoofing on one host):
   - Slot 1: billpratt99@gmail.com  (Mac)               — read locally via native `agy usage --json`
   - Slot 2: johnpratt439@gmail.com (ThinkPad)          — read over SSH from `johnsthinkpad`
-  - Slot 3: xxth3xb1llyxx@gmail.com (Appeal Pending)   — paused (not polled while appeal is pending)
+  - Slot 3: xxth3xb1llyxx@gmail.com (Laptop)           — read over SSH from `laptop-klgspq8b`
 
 agy reports how much of a window is *left*. The menu bar reads how much is gone, so
 each bucket is inverted on the way out.
@@ -27,6 +27,7 @@ PRATT_SOLUTIONS_SSH_HOST = "pratt-solutions"
 PRATT_SOLUTIONS_AGY_BIN = r"C:\Users\johnp\AppData\Local\agy\bin\agy.exe"
 LAPTOP_SSH_HOST = "laptop-klgspq8b"
 LAPTOP_AGY_BIN = r"C:\Users\billp\AppData\Local\agy\bin\agy.exe"
+LAPTOP_USAGE_CACHE_PATH = r"C:\Users\billp\.content-machine\agy-usage-cache.json"
 
 # The model family passes run on. agy names the group in full ("Gemini Models").
 GEMINI_GROUP = "Gemini"
@@ -78,7 +79,7 @@ DEFAULT_GEMINI_SLOTS: tuple[GeminiSlot, ...] = (
         boxes="Laptop",
         ssh_host=LAPTOP_SSH_HOST,
         remote_agy_bin=LAPTOP_AGY_BIN,
-        paused_reason="Appeal pending — not polled",
+        remote_cache_path=LAPTOP_USAGE_CACHE_PATH,
     ),
 )
 
@@ -114,12 +115,38 @@ def _parse_json_envelope(stdout: str, stderr: str, returncode: int, *, context: 
         raise GeminiUsageError(f"{context} exited {returncode} without its limits: {detail}") from exc
 
 
+def _read_local_cache(max_age: float = REMOTE_CACHE_MAX_AGE_SECONDS) -> dict | None:
+    """Read the interactive-session usage snapshot cached locally (e.g. AgyUsageSnapshot on ThinkPad)."""
+    from pathlib import Path
+    cache_file = Path.home() / ".content-machine" / "agy-usage-cache.json"
+    if not cache_file.is_file():
+        return None
+    try:
+        data = json.loads(cache_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("usage"), dict):
+        return None
+    ts = data.get("ts")
+    if isinstance(ts, (int, float)) and time.time() - float(ts) > max_age:
+        return None
+    return data["usage"]
+
+
 def read_usage(agy_bin: str = AGY, run=subprocess.run) -> dict:
-    """Read local native `agy usage --json` (uses Mac's native Keychain login, zero env spoofing)."""
+    """Read local native `agy usage --json` (using fresh local AgyUsageSnapshot cache when present)."""
+    if run is subprocess.run and agy_bin == AGY:
+        cached = _read_local_cache()
+        if cached is not None:
+            return cached
     command = [agy_bin, "usage", "--json"]
     try:
         done = run(command, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=TIMEOUT_SECONDS)
     except (OSError, subprocess.SubprocessError) as exc:
+        if run is subprocess.run and agy_bin == AGY:
+            stale = _read_local_cache(max_age=3600)
+            if stale is not None:
+                return stale
         raise GeminiUsageError(f"agy wouldn't run: {exc}") from exc
     return _parse_json_envelope(done.stdout, done.stderr, done.returncode, context="agy usage")
 

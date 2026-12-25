@@ -119,7 +119,7 @@ def test_the_menu_lists_every_cli_with_its_windows_as_the_share_used_ticking_the
         (f"  Last read {clock(claude['checked_at'])} and not refreshing: usage endpoint said 429", False, True),
         ("", False, True),
         ("Codex", True, False),
-        (f"  Weekly 60% ({clock(codex['windows'][0]['resets_at'])})", False, False),
+        (f"  Text+Img 60% ({clock(codex['windows'][0]['resets_at'])})", False, False),
         ("", False, True),
         ("Gemini 1 · billpratt99@gmail.com (Mac)", False, False),
         ("  agy isn't signed in", False, True),
@@ -155,8 +155,8 @@ def test_secondary_codex_and_remote_gemini_slots_show_email_and_boxes(tmp_path):
         read_remote_credits=lambda _s: 250,
     )
     codex_extra, gemini_extra = extra.read()
-    # Slot 2 (johnsthinkpad) is polled; Slot 3 (appeal pending) is NEVER polled!
-    assert polled_slots == ["gemini-2"]
+    # Both Slot 2 (johnsthinkpad) and Slot 3 (laptop-klgspq8b) are polled now.
+    assert polled_slots == ["gemini-2", "gemini-3"]
     report = {**answer(), "gemini": {**answer()["gemini"], "ai_credits": extra.primary_credits()}, "codex_extra": codex_extra, "gemini_extra": gemini_extra}
     menu = fill(NSMenu.alloc().init(), report, shown="gemini-2")
     titles = [title for title, _, _ in rows(menu)]
@@ -166,7 +166,7 @@ def test_secondary_codex_and_remote_gemini_slots_show_email_and_boxes(tmp_path):
     assert "Gemini 2 · johnpratt439@gmail.com (ThinkPad)" in titles
     assert any("Credits 250" in t for t in titles)
     assert "Gemini 3 · xxth3xb1llyxx@gmail.com (Laptop)" in titles
-    assert "  Appeal pending — not polled" in titles
+    assert "  Appeal pending — not polled" not in titles
     assert (
         titles.index("Codex")
         < titles.index("Codex 2")
@@ -357,17 +357,28 @@ def test_the_choice_is_kept_between_starts_and_is_the_default_until_one_is_made(
 
 
 def test_the_days_codex_pictures_are_a_row_under_each_codex_login():
-    day = {"count": 44, "limit": 1600, "used": 2.75, "resets_at": time.time() + HOUR}
+    day = {"count": 44, "limit": 6400, "used": 44 / 64.0, "resets_at": time.time() + HOUR}
     report = answer()
-    report["codex"] = {**report["codex"], "folder": ".codex-images"}
-    report["codex_extra"] = [{**report["codex"], "key": "codex-2", "name": "Codex 2 · billpratt99@gmail.com",
-                              "folder": ".codex-images-2"}]
-    images = {".codex-images": day, ".codex-images-2": {**day, "count": 7}}
+    report["codex"] = {**report["codex"], "folder": ".codex-images", "plan": "pro"}
+    reset_at = time.time() + 10 * HOUR
+    report["codex_extra"] = [
+        usage(("primary", "Weekly", 100.0, reset_at), checked_at=time.time(),
+              key="codex-2", name="Codex 2 · billpratt99@gmail.com (Pro 5x)", folder=".codex-images-2", plan="prolite"),
+        usage(("primary", "Weekly", 100.0, reset_at), checked_at=time.time(),
+              key="codex-3", name="Codex 3 · zero@example.com", folder=".codex-images-3"),
+    ]
+    images = {
+        ".codex-images": day,
+        ".codex-images-2": {**day, "count": 7, "limit": 1600},
+        ".codex-images-3": {**day, "count": 0, "limit": 1600},
+    }
     menu = rows(fill(NSMenu.alloc().init(), report, images=images))
     codex = menu.index(("Codex", True, False))
-    assert any(f"Images 44 / 1,600 ({clock(day['resets_at'])})" in t for t, _, _ in menu[codex + 1 : codex + 4])
-    second = menu.index(("Codex 2 · billpratt99@gmail.com", False, False))
-    assert any(f"Images 7 / 1,600 ({clock(day['resets_at'])})" in t for t, _, _ in menu[second + 1 : second + 4])
+    assert any("Images 44 / 6,400 (shared w/ 7d)" in t for t, _, _ in menu[codex + 1 : codex + 4])
+    second = menu.index(("Codex 2 · billpratt99@gmail.com (Pro 5x)", False, False))
+    assert any(f"Images 0 left (7) ({clock(reset_at)})" in t for t, _, _ in menu[second + 1 : second + 4])
+    third = menu.index(("Codex 3 · zero@example.com", False, False))
+    assert any(f"Images 0 left ({clock(reset_at)})" in t for t, _, _ in menu[third + 1 : third + 4])
     assert ("Codex images", False, False) not in menu
     without = rows(fill(NSMenu.alloc().init(), answer()))
     assert all("Images" not in title for title, _, _ in without)
