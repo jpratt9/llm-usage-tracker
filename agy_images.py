@@ -7,12 +7,11 @@ drawn in the last five hours against LIMIT, the window rolling: each picture dro
     window()                        # {"count", "limit", "used", "frees_at"}
 """
 
-import fcntl
 import json
 import time
 from pathlib import Path
 
-from codex_images import _load
+from codex_images import _load, _locked
 
 COUNTS = Path.home() / "Library" / "Caches" / "llm-usage-tracker" / "agy_images.json"
 # The pictures five hours hold before agy's image generation stops. None is published: a Google AI Pro login's picture
@@ -32,8 +31,7 @@ def record(count: int = 1, path: Path = COUNTS, now: float | None = None) -> int
     many pictures the window holds after."""
     now = time.time() if now is None else now
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path.with_suffix(".lock"), "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)  # let go when the file closes, or when a killed process exits
+    with _locked(path.with_suffix(".lock")):
         drawn = _in_window(_load(path), now) + [now] * count
         path.write_text(json.dumps({"drawn": drawn}), encoding="utf-8")
     return len(drawn)
