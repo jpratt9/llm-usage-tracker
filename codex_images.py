@@ -10,38 +10,158 @@ draw nearly all of them (remote_today, its own COUNTS read over SSH).
     today(account=".codex-images-2")  # {"count", "limit", "used", "resets_at"}
 """
 
+import ctypes
 import json
+import os
+import random
 import subprocess
 import sys
+import threading
+import time
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 if sys.platform == "win32":
     import msvcrt
+
+    class _WIN_OVERLAPPED(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.c_void_p),
+            ("InternalHigh", ctypes.c_void_p),
+            ("Offset", ctypes.c_uint32),
+            ("OffsetHigh", ctypes.c_uint32),
+            ("hEvent", ctypes.c_void_p),
+        ]
+
+    _LOCKFILE_FAIL_IMMEDIATELY = 0x00000001
+    _LOCKFILE_EXCLUSIVE_LOCK = 0x00000002
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _kernel32.LockFileEx.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(_WIN_OVERLAPPED),
+    ]
+    _kernel32.LockFileEx.restype = ctypes.c_int
+    _kernel32.UnlockFileEx.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+        ctypes.c_uint32, ctypes.POINTER(_WIN_OVERLAPPED),
+    ]
+    _kernel32.UnlockFileEx.restype = ctypes.c_int
 else:
     import fcntl
 
 COUNTS = Path.home() / "Library" / "Caches" / "llm-usage-tracker" / "codex_images.json"
 # The day's pictures before the account's image generation stops. None is published: a Plus account was stopped after
-# 328 in a day (openai/codex#49214), and the $100 Pro login the pictures are drawn on gets five times Plus's usage.
+# 328 in a day (openai/codex#49214), the $100 Pro 5x (prolite) login gets five times Plus's usage (~1,600), and the
+# $200 Pro 20x (pro) login gets four times Pro 5x's usage (~6,400).
 LIMIT = 1600
+PRO_20X_LIMIT = LIMIT * 4
+PLAN_LIMITS: dict[str, int] = {
+    "pro": PRO_20X_LIMIT,
+    "prolite": LIMIT,
+    "plus": 328,
+}
 # The farm machine whose pipelines draw the pictures, and where its count is (Path.home() there is C:\Users\billp)
 REMOTE = "johnsthinkpad"
 REMOTE_COUNTS = r"$HOME\Library\Caches\llm-usage-tracker\codex_images.json"
 
 
-@contextmanager
-def _locked(path: Path):
-    """`path` held while the block runs, let go when the file closes or a killed process exits: flock, or on
-    Windows (JohnsThinkpad, which has no fcntl) msvcrt's lock on its first byte."""
-    with open(path, "a+") as lock:
+def limit_for(account: str | None = None, plan: str | None = None, home_dir: Path | None = None) -> int:
+    """Daily image estimate for a Codex login based on its plan tier (6,400 for Pro 20x, 1,600 for Pro 5x)."""
+    resolved_plan = plan.strip().lower() if isinstance(plan, str) and plan.strip() else None
+    if resolved_plan is None and account:
+        try:
+            import codex_usage
+            root = Path.home() if home_dir is None else home_dir
+            resolved_plan = codex_usage.account_plan(root / account)
+        except Exception:  # noqa: BLE001
+            resolved_plan = None
+    if resolved_plan and resolved_plan in PLAN_LIMITS:
+        return PLAN_LIMITS[resolved_plan]
+    return LIMIT
+
+
+def _try_lock_fd(fd: int) -> bool:
+    if sys.platform == "win32":
+        handle = msvcrt.get_osfhandle(fd)
+        ov = _WIN_OVERLAPPED()
+        return bool(_kernel32.LockFileEx(
+            ctypes.c_void_p(handle),
+            _LOCKFILE_EXCLUSIVE_LOCK | _LOCKFILE_FAIL_IMMEDIATELY,
+            0, 1, 0, ctypes.byref(ov),
+        ))
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
+def _unlock_fd(fd: int) -> None:
+    try:
         if sys.platform == "win32":
-            lock.seek(0)
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)  # tries for 10 s, then raises
+            handle = msvcrt.get_osfhandle(fd)
+            ov = _WIN_OVERLAPPED()
+            _kernel32.UnlockFileEx(ctypes.c_void_p(handle), 0, 1, 0, ctypes.byref(ov))
         else:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
+@contextmanager
+def _locked(path: Path, timeout_s: float = 15.0):
+    """`path` held exclusively while the block runs, let go when the block exits or a killed process exits.
+    Uses non-inheritable FDs and jittered LockFileEx retries on Windows instead of msvcrt.LK_LOCK (which raises
+    `[Errno 36] Resource deadlock avoided` after 10s of contention)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        os.set_inheritable(fd, False)
+    except OSError:
+        pass
+    acquired = False
+    deadline = time.monotonic() + max(0.1, float(timeout_s))
+    try:
+        while True:
+            if _try_lock_fd(fd):
+                acquired = True
+                break
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"timed out waiting for lock {path}")
+            threading.Event().wait(random.uniform(0.015, 0.04))
         yield
+    finally:
+        if acquired:
+            _unlock_fd(fd)
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def _write_json_atomic(path: Path, payload: dict) -> None:
+    """Atomically write `payload` to `path`, retrying transient Windows replace/Defender locks."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    raw = json.dumps(payload)
+    try:
+        tmp.write_text(raw, encoding="utf-8")
+        last_err: OSError | None = None
+        for attempt in range(1, 11):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError as exc:
+                last_err = exc
+                threading.Event().wait(0.02 * attempt)
+        if last_err is not None:
+            path.write_text(raw, encoding="utf-8")
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
 
 
 def _load(path: Path) -> dict:
@@ -66,11 +186,12 @@ def record(count: int = 1, path: Path = COUNTS, day: date | None = None, account
         accounts = kept.setdefault("accounts", {})
         if account:
             accounts[account] = accounts.get(account, 0) + count
-        path.write_text(json.dumps(kept), encoding="utf-8")
+        _write_json_atomic(path, kept)
     return accounts[account] if account else kept["count"]
 
 
-def today(path: Path = COUNTS, now: datetime | None = None, account: str | None = None, more: int = 0) -> dict:
+def today(path: Path = COUNTS, now: datetime | None = None, account: str | None = None,
+          more: int = 0, limit: int | None = None, plan: str | None = None) -> dict:
     """The day's pictures so far (the login `account`'s when named), plus `more` counted elsewhere: their "count",
     the "limit" they're held to, the share of it "used" (a percent) and when the count starts again, "resets_at",
     the next local midnight as a Unix timestamp."""
@@ -80,8 +201,9 @@ def today(path: Path = COUNTS, now: datetime | None = None, account: str | None 
         kept = {}
     count = (kept.get("accounts") or {}).get(account, 0) if account else kept.get("count", 0)
     count += more
+    cap = limit if limit is not None else limit_for(account=account, plan=plan)
     midnight = datetime.combine(now.date() + timedelta(days=1), datetime.min.time())
-    return {"count": count, "limit": LIMIT, "used": 100 * count / LIMIT, "resets_at": midnight.timestamp()}
+    return {"count": count, "limit": cap, "used": 100 * count / cap, "resets_at": midnight.timestamp()}
 
 
 def remote_today(host: str = REMOTE, now: datetime | None = None, run=subprocess.run) -> dict[str, int]:

@@ -11,7 +11,7 @@ import json
 import time
 from pathlib import Path
 
-from codex_images import _load, _locked
+from codex_images import _load, _locked, _write_json_atomic
 
 COUNTS = Path.home() / "Library" / "Caches" / "llm-usage-tracker" / "agy_images.json"
 # The pictures five hours hold before agy's image generation stops. None is published: a Google AI Pro login's picture
@@ -33,7 +33,7 @@ def record(count: int = 1, path: Path = COUNTS, now: float | None = None) -> int
     path.parent.mkdir(parents=True, exist_ok=True)
     with _locked(path.with_suffix(".lock")):
         drawn = _in_window(_load(path), now) + [now] * count
-        path.write_text(json.dumps({"drawn": drawn}), encoding="utf-8")
+        _write_json_atomic(path, {"drawn": drawn})
     return len(drawn)
 
 
