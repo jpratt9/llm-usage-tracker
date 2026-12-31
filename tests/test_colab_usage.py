@@ -51,7 +51,12 @@ def test_read_slot_passes_isolated_adc_env_and_caches(tmp_path: Path) -> None:
     first = reader.read()
     assert len(first) == 2
     assert first[0]["balance"] == 8264.94
+    assert first[0]["monthly_quota"] == 2500.0
+    assert first[0]["remaining_pct"] == 330.6
+    assert first[0]["used_pct"] == 0.0
     assert first[1]["balance"] == 2500.0
+    assert first[1]["remaining_pct"] == 100.0
+    assert first[1]["used_pct"] == 0.0
     assert None in seen_envs and str(adc) in seen_envs
 
     # Second read within TTL returns cached result without calling subprocess again
@@ -72,9 +77,9 @@ def test_menubar_renders_colab_rows_under_each_gemini_slot() -> None:
         ],
     }
     colab = [
-        {"key": "colab-1", "email": "billpratt99@gmail.com", "balance": 8264.94, "rate_per_hr": 5.42, "active_runtimes": 1, "ok": True, "error": None},
-        {"key": "colab-2", "email": "johnpratt439@gmail.com", "balance": 2000.0, "rate_per_hr": 0.0, "active_runtimes": 0, "ok": True, "error": None},
-        {"key": "colab-3", "email": "xxth3xb1llyxx@gmail.com", "balance": 2500.0, "rate_per_hr": 0.0, "active_runtimes": 0, "ok": True, "error": None},
+        {"key": "colab-1", "email": "billpratt99@gmail.com", "balance": 2100.0, "monthly_quota": 2500.0, "rate_per_hr": 2.73, "active_runtimes": 1, "ok": True, "error": None},
+        {"key": "colab-2", "email": "johnpratt439@gmail.com", "balance": 1162.6, "monthly_quota": 2500.0, "rate_per_hr": 0.0, "active_runtimes": 0, "ok": True, "error": None},
+        {"key": "colab-3", "email": "xxth3xb1llyxx@gmail.com", "balance": 250.0, "monthly_quota": 2500.0, "rate_per_hr": 0.0, "active_runtimes": 0, "ok": True, "error": None},
     ]
     menu = menubar.fill(NSMenu.alloc().init(), report, colab=colab)
     # Extract all label/value text from rendered NSView rows
@@ -85,6 +90,12 @@ def test_menubar_renders_colab_rows_under_each_gemini_slot() -> None:
             texts = [str(sub.stringValue()) for sub in v.subviews() if hasattr(sub, "stringValue")]
             rendered.append(" | ".join(texts))
     joined = "\n".join(rendered)
-    assert "Colab | 8,265 CU | 1 GPU · 5.4/hr" in joined
-    assert "Colab | 2,000 CU | idle" in joined
-    assert "Colab | 2,500 CU | idle" in joined
+    assert "Colab | 84% left | 1 GPU · 2.7/hr" in joined
+    assert "Colab | 47% left | idle" in joined
+    assert "Colab | 10% left | idle" in joined
+
+    # Warning/depleted color thresholds trigger via used_pct (90% used -> orange; 100% used -> red)
+    _, _, _, used_low = menubar.colab_metric(colab[2])
+    assert used_low == 90.0
+    _, _, _, used_zero = menubar.colab_metric({"balance": 0.0, "monthly_quota": 2500.0})
+    assert used_zero == 100.0

@@ -19,6 +19,7 @@ COLAB_BIN = "/Users/john/.local/bin/colab"
 TIMEOUT_SECONDS = 20
 TTL_SECONDS = 300.0
 REASON_CHARS = 240
+DEFAULT_MONTHLY_QUOTA = 2500.0  # Google AI Ultra monthly Colab compute unit grant
 
 BALANCE_RE = re.compile(r"Current balance:\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*compute units", re.I)
 RATE_RE = re.compile(r"Usage rate:\s*([0-9][0-9,]*(?:\.[0-9]+)?)/hr", re.I)
@@ -35,6 +36,7 @@ class ColabSlot:
     slot: int
     email: str
     adc_path: Path | None = None  # None = default ADC (~/.config/gcloud/application_default_credentials.json)
+    monthly_quota: float = DEFAULT_MONTHLY_QUOTA
 
 
 DEFAULT_COLAB_SLOTS: tuple[ColabSlot, ...] = (
@@ -145,10 +147,20 @@ def read_slot(
             "error": _tail(str(exc)),
         }
 
+    quota = float(slot.monthly_quota or 0.0)
+    remaining_pct = round((parsed["balance"] / quota) * 100.0, 1) if quota > 0 else None
+    used_pct = (
+        max(0.0, min(100.0, round((1.0 - parsed["balance"] / quota) * 100.0, 1)))
+        if quota > 0
+        else None
+    )
     return {
         "key": slot.key,
         "email": slot.email,
         **parsed,
+        "monthly_quota": quota,
+        "remaining_pct": remaining_pct,
+        "used_pct": used_pct,
         "ok": True,
         "error": None,
     }

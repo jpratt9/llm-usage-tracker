@@ -746,7 +746,18 @@ def colab_metric(account: dict) -> tuple[str, str, str, float | None] | None:
     balance = account.get("balance")
     if balance is None:
         return None
-    val = f"{float(balance):,.0f} CU"
+    bal = float(balance)
+    quota = account.get("monthly_quota")
+    if quota is None:
+        quota = colab_usage.DEFAULT_MONTHLY_QUOTA
+    quota_f = float(quota)
+    rem_pct = account.get("remaining_pct")
+    if rem_pct is None and quota_f > 0:
+        rem_pct = (bal / quota_f) * 100.0
+    used_pct = account.get("used_pct")
+    if used_pct is None and rem_pct is not None:
+        used_pct = max(0.0, min(100.0, 100.0 - float(rem_pct)))
+    val = f"{float(rem_pct):.0f}% left" if rem_pct is not None else f"{bal:,.0f} CU"
     active = int(account.get("active_runtimes") or 0)
     rate = float(account.get("rate_per_hr") or 0.0)
     if active > 0:
@@ -754,7 +765,7 @@ def colab_metric(account: dict) -> tuple[str, str, str, float | None] | None:
         meta = f"{active} {gpu_word} · {rate:.1f}/hr" if rate > 0 else f"{active} {gpu_word}"
     else:
         meta = "idle"
-    return ("Colab", val, meta, None)
+    return ("Colab", val, meta, float(used_pct) if used_pct is not None else None)
 
 
 def _colab_for_gemini(engine: str, usage: dict, colab: list[dict] | None) -> dict | None:
